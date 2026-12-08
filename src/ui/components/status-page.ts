@@ -1,4 +1,4 @@
-import { cloudApi, isG1Family, type RobotFamily } from '../../api/unitree-cloud';
+import { cloudApi, isG1Family, isExplorerFamily, isQuadruped, type RobotFamily } from '../../api/unitree-cloud';
 
 export interface SystemInfo {
   /** Connection mode (STA-L, STA-T, AP, ...). */
@@ -25,6 +25,8 @@ export interface RobotStatus {
   batteryTemps?: number[];      // bms_state.temps — array of cell/MOS/RES temps
   batteryBatVoltage?: number;   // bms_state.bat_voltage — single-cell pack voltage
   batteryPackVoltage?: number;  // bms_state.pack_voltage — total pack voltage
+  /** As2 second pack (rt/lf/secondary_bmsstate). voltage in mV. */
+  battery2?: { percent: number; current: number; voltage: number; cycles: number; temp: number };
   motorStates: Array<{
     q: number; dq: number; tau: number; temp: number; lost: number;
     /** G1 extras: temperature[0]=casing, temperature[1]=winding. */
@@ -77,9 +79,21 @@ const MOTOR_NAMES_G1 = [
   'L Sho P', 'L Sho R', 'L Sho Y', 'L Elbow', 'L Wri R', 'L Wri P', 'L Wri Y',
   'R Sho P', 'R Sho R', 'R Sho Y', 'R Elbow', 'R Wri R', 'R Wri P', 'R Wri Y',
 ];
+// H2: 31 joints. Same leg / waist / arm order as G1 except the ankle pair is
+// roll-then-pitch, plus head pitch / yaw at 29 / 30.
+const MOTOR_NAMES_H2 = [
+  'L Hip P', 'L Hip R', 'L Hip Y', 'L Knee', 'L Ank R', 'L Ank P',
+  'R Hip P', 'R Hip R', 'R Hip Y', 'R Knee', 'R Ank R', 'R Ank P',
+  'Waist Y', 'Waist R', 'Waist P',
+  'L Sho P', 'L Sho R', 'L Sho Y', 'L Elbow', 'L Wri R', 'L Wri P', 'L Wri Y',
+  'R Sho P', 'R Sho R', 'R Sho Y', 'R Elbow', 'R Wri R', 'R Wri P', 'R Wri Y',
+  'Head P', 'Head Y',
+];
 function motorNamesFor(family: RobotFamily): string[] {
   // R1 shares the G1 motor-index → name mapping (it populates a 20-DOF
   // subset of the same 29-slot lowstate array), so it reuses MOTOR_NAMES_G1.
+  // As2 uses the Go2 leg order (FR, FL, RR, RL × hip / thigh / calf).
+  if (family === 'H2') return MOTOR_NAMES_H2;
   return isG1Family(family) ? MOTOR_NAMES_G1 : MOTOR_NAMES_GO2;
 }
 function motorName(family: RobotFamily, idx: number): string {
@@ -134,6 +148,26 @@ const R1_MOTOR_LAYOUT: Array<{ y: number; left: number | null; leftName?: string
   { y: 443, left: 11, leftName: 'R Ankle Roll', right: 5, rightName: 'L Ankle Roll' },
 ];
 
+// H2 motor layout — from the Explorer 2.2.0 apk's res/layout/include_h2.xml
+// (bg image = motor_h2.png, 300 dp wide, 1055:2252). Callouts are 25 dp rows
+// with bottom gravity chained by marginTop; y = each row's bottom edge, scaled
+// by 0.8 to the 240 px figure drawn here. Left callouts are the robot's RIGHT
+// side (viewer-mirrored); the right column also carries the head (30 / 29)
+// at the top and the waist (13 / 12 / 14) at the bottom, as in the app.
+const H2_SCALE = 0.8;
+const H2_RIGHT: Array<[number, number]> = [
+  [30, 58], [29, 90], [16, 115], [15, 140], [17, 165], [18, 192], [19, 222], [20, 247], [21, 272],
+  [1, 297], [2, 322], [0, 350], [3, 375], [5, 472], [4, 497], [13, 522], [12, 547], [14, 574],
+];
+const H2_LEFT: Array<[number, number]> = [
+  [23, 113], [22, 138], [24, 163], [25, 188], [26, 221], [27, 246], [28, 271],
+  [7, 296], [8, 328], [6, 353], [9, 378], [11, 475], [10, 500],
+];
+const H2_MOTOR_LAYOUT: Array<{ y: number; left: number | null; leftName?: string; right: number | null; rightName?: string }> = [
+  ...H2_RIGHT.map(([idx, y]) => ({ y: Math.round(y * H2_SCALE), left: null, right: idx, rightName: MOTOR_NAMES_H2[idx] })),
+  ...H2_LEFT.map(([idx, y]) => ({ y: Math.round(y * H2_SCALE), left: idx, leftName: MOTOR_NAMES_H2[idx], right: null })),
+];
+
 /** Render a per-motor metric value to a short label. Mirrors the
  *  switch in BaseInfoViewModel.kt:415. */
 function formatG1MotorMetric(m: RobotStatus['motorStates'][number], metricIdx: number): string {
@@ -184,6 +218,16 @@ const MODE_NAMES: Record<number, string> = {
   0: 'Idle', 1: 'Balancing', 2: 'Walking', 3: 'Running',
   5: 'Stair Climbing', 6: 'Standing', 7: 'Sitting', 9: 'Damping',
 };
+// As2 `mode` = its FSM id (rt/lf/sportmodestate; GetState 1034 fsm_name).
+const AS2_MODE_NAMES: Record<number, string> = {
+  0: 'Passive', 1: 'Stand Down', 2: 'Stand Up (Lock)', 3: 'Normal Walk', 4: 'Run',
+  5: 'Climb', 6: 'Left Side Gait', 7: 'Right Side Gait', 8: 'Hand Stand',
+  9: 'Biped Stand', 10: 'Front Flip', 11: 'Back Flip', 12: 'Recovery',
+  13: 'Base Height', 14: 'Pose', 15: 'Euler', 16: 'Greeting', 17: 'Heart',
+  18: 'Content', 19: 'Dance 1', 20: 'Dance 2', 21: 'Handshake', 22: 'Stretch',
+  23: 'Sit', 24: 'Front Jump', 25: 'Push Up', 26: 'Up Jump',
+};
+const AS2_GAIT_NAMES = ['Walk', 'Run', 'Climb'];
 
 export class StatusPage {
   private container: HTMLElement;
@@ -193,6 +237,7 @@ export class StatusPage {
   private footForceRow: HTMLElement | null = null;
   private bodyImuSection: HTMLElement | null = null;
   private crotchImuSection: HTMLElement | null = null;
+  private battery2Section: HTMLElement | null = null;
   private system: SystemInfo = {};
   private lidarBody: HTMLElement | null = null;
   private built = false;
@@ -285,10 +330,23 @@ export class StatusPage {
     // Motors
     this.updateMotors(s);
 
+    // Second battery pack (As2) — section stays hidden until data lands.
+    if (s.battery2) {
+      if (this.battery2Section) this.battery2Section.style.display = '';
+      const b2 = s.battery2;
+      const c2 = b2.percent <= 33 ? '#FF3D3D' : b2.percent <= 66 ? '#FCD335' : '#42CF55';
+      this.setVal('bat2-pct', `${b2.percent}%`, c2);
+      this.setVal('bat2-voltage', `${(b2.voltage / 1000).toFixed(2)} V`);
+      this.setVal('bat2-current', `${b2.current} mA`);
+      this.setVal('bat2-temp', `${b2.temp}°C`);
+      this.setVal('bat2-cycles', `${b2.cycles}`);
+    }
+
     // IMU
-    const modeName = MODE_NAMES[s.mode] || `Mode ${s.mode}`;
+    const isAs2 = cloudApi.connectFamily === 'As2';
+    const modeName = (isAs2 ? AS2_MODE_NAMES : MODE_NAMES)[s.mode] || `Mode ${s.mode}`;
     this.setVal('imu-mode', modeName);
-    this.setVal('imu-gait', `${s.gaitType}`);
+    this.setVal('imu-gait', isAs2 ? (AS2_GAIT_NAMES[s.gaitType] ?? `${s.gaitType}`) : `${s.gaitType}`);
     this.setVal('imu-temp', `${s.imuTemp.toFixed(1)}°C`);
     this.setVal('imu-pos', s.position.map((v) => v.toFixed(2)).join(', '));
     this.setVal('imu-vel', s.velocity.map((v) => v.toFixed(2)).join(', '));
@@ -339,14 +397,16 @@ export class StatusPage {
     if (this.system.serialNumber) {
       systemRows.push(this.row('Serial Number', 'sys-sn'));
     }
-    if (isG1Family(family)) {
+    if (isExplorerFamily(family)) {
       systemRows.push(this.row('Hardware Version', 'sys-hw'));
       systemRows.push(this.row('Software Version', 'sys-sw'));
       systemRows.push(this.row('Machine Type', 'sys-machine-type'));
-    } else {
+    }
+    // The whole-package version script answers on the quadrupeds (Go2, As2).
+    if (isQuadruped(family)) {
       systemRows.push(this.row('Package Version', 'sys-firmware'));
     }
-    systemRows.push(this.row('Motion Mode', 'sys-motion'));
+    if (family !== 'H2') systemRows.push(this.row('Motion Mode', 'sys-motion'));
     // Robot-reported network type (4G / AP / STA-L / STA-T) — was its
     // own 'Network' card; merged here since it's a single row.
     systemRows.push(this.row('Connection Type', 'net-type'));
@@ -372,7 +432,7 @@ export class StatusPage {
     // extra rows up front; setVal is a no-op until data lands so they
     // show '-' on a fresh G1 connection until the first bmsstate frame.
     // Field/index map mirrors com/unitree/g1/ui/battery/BatteryDataViewmodel.kt.
-    if (isG1Family(cloudApi.connectFamily)) {
+    if (isExplorerFamily(cloudApi.connectFamily)) {
       batteryRows.push(
         this.row('Pack Voltage', 'bat-pack-voltage'),
         this.row('Cell Voltage', 'bat-bat-voltage'),
@@ -381,7 +441,21 @@ export class StatusPage {
         this.row('RES Temp',  'bat-temp-3'),
       );
     }
-    content.appendChild(this.buildSection('Battery', batteryRows));
+    content.appendChild(this.buildSection(family === 'As2' ? 'Battery 1' : 'Battery', batteryRows));
+
+    // As2 carries a second pack on rt/lf/secondary_bmsstate (the Explorer's
+    // A2 dual-battery view). Hidden until the first frame arrives.
+    if (family === 'As2') {
+      this.battery2Section = this.buildSection('Battery 2', [
+        this.row('Charge', 'bat2-pct'),
+        this.row('Voltage', 'bat2-voltage'),
+        this.row('Current', 'bat2-current'),
+        this.row('Temperature', 'bat2-temp'),
+        this.row('Charge Cycles', 'bat2-cycles'),
+      ]);
+      this.battery2Section.style.display = 'none';
+      content.appendChild(this.battery2Section);
+    }
 
     // Motors. G1 swaps the row table for an apk-style humanoid figure
     // with 29 callouts driven by a 6-tab metric switcher (Comm Quality /
@@ -390,7 +464,16 @@ export class StatusPage {
     const motorBody = document.createElement('div');
     motorBody.className = 'status-section-body';
 
-    if (isG1Family(family)) {
+    if (family === 'H2') {
+      // H2 figure: 240 px wide (0.8 × the app's 300 dp), aspect 1055:2252.
+      this.buildHumanoidMotorPanel(motorBody, {
+        img: '/icons/h2/motor_humanoid_31.png',
+        layout: H2_MOTOR_LAYOUT,
+        imgW: 240,
+        imgH: Math.round(240 * 2252 / 1055),
+        slotW: 96,
+      });
+    } else if (isG1Family(family)) {
       const isR1 = family === 'R1';
       this.buildHumanoidMotorPanel(motorBody, {
         img: isR1 ? '/icons/r1/motor_humanoid_20.png' : '/icons/g1/motor_humanoid_29.png',
@@ -424,7 +507,7 @@ export class StatusPage {
     // Foot-force is a quadruped concept (FR/FL/RR/RL contact). G1 publishes
     // empty footForce arrays and has dexterous hands instead — skip the
     // section entirely on humanoid families.
-    if (!isG1Family(family)) {
+    if (isQuadruped(family)) {
       const footSummary = document.createElement('div');
       footSummary.className = 'status-summary';
       const footLabel = document.createElement('div');
@@ -496,8 +579,9 @@ export class StatusPage {
 
     // LiDAR — Go2 only. G1's webview doesn't surface LiDAR/SLAM UI, and
     // its lowstate doesn't carry a lidarState payload, so the section
-    // would just sit on "Waiting for LiDAR state..." indefinitely.
-    if (!isG1Family(family)) {
+    // would just sit on "Waiting for LiDAR state..." indefinitely. The
+    // Explorer doesn't switch the LiDAR on for As2 either.
+    if (family === 'Go2') {
       this.lidarBody = document.createElement('div');
       this.lidarBody.className = 'status-section-body';
       const lidarWait = document.createElement('div');
@@ -566,6 +650,9 @@ export class StatusPage {
       layout: Array<{ y: number; left: number | null; leftName?: string; right: number | null; rightName?: string }>;
       imgW: number;
       imgH: number;
+      /** Callout column width (default 70). H2 uses wider columns: its
+       *  callouts are taller-stacked and carry longer values. */
+      slotW?: number;
     },
   ): void {
     // Metric switcher tabs
@@ -598,7 +685,7 @@ export class StatusPage {
     // from include_r1_20.xml). Callouts overlay on each side at the y
     // baselines carried in the layout table.
     const { img: imgSrc, layout, imgW: IMG_W, imgH: IMG_H } = figureOpts;
-    const SLOT_W = 70;        // width of one callout column
+    const SLOT_W = figureOpts.slotW ?? 70; // width of one callout column
     const TOTAL_W = IMG_W + 2 * SLOT_W;
     const TOTAL_H = IMG_H + 30; // a little extra so the bottom-most row fits
 

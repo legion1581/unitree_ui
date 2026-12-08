@@ -87,14 +87,17 @@ export class SettingBar {
     this.container = document.createElement('div');
     this.container.className = 'setting-bar';
 
-    const isG1 = isG1Family(callbacks.family ?? 'Go2');
-    // Humanoid-family checks above cover G1 + R1; the waist motor is G1-only.
-    const isActualG1 = (callbacks.family ?? 'Go2') === 'G1';
+    const family = callbacks.family ?? 'Go2';
+    // Radar / LiDAR are Go2-only. The head lamp exists on the quadrupeds
+    // (As2 answers vui brightness). The waist motor is G1-only.
+    const isGo2 = family === 'Go2';
+    const hasLamp = !isG1Family(family);
+    const isActualG1 = family === 'G1';
 
     // Radar / LiDAR / Lamp are quadruped-only controls (obstacle avoid,
     // mid360 toggle, head-lamp brightness). G1 has no equivalents in
     // the Explorer webview so we skip them.
-    if (!isG1) {
+    if (isGo2) {
       this.radarBtn = this.createBtn('/sprites/icon_radar.png', 'Radar');
       this.radarBtn.addEventListener('click', () => {
         this.radarOn = !this.radarOn;
@@ -125,7 +128,7 @@ export class SettingBar {
     });
     this.container.appendChild(this.volumeBtn);
 
-    if (!isG1) {
+    if (hasLamp) {
       this.lampBtn = this.createBtn('/sprites/icon_lamp.png', 'Light');
       this.lampBtn.addEventListener('click', () => {
         this.toggleSlider(this.lampBtn, 'Light', this.lampLevel, (val) => {

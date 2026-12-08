@@ -21,42 +21,75 @@ const SIGN_SECRET = 'XyvkwK45hp5PHfA8';
 // Explorer 2.1.2 APK: the R1 series routes through the same B2 account path
 // and the same WebRTC topic/command channels), so it is NOT a separate
 // account family — it rides on the G1 account and is chosen separately as a
-// *connect* target.
-export type RobotFamily = 'Go2' | 'G1' | 'R1';
+// *connect* target. As2 (series "A2") and H2 live in the same Explorer app
+// (Explorer 2.2.0: com.unitree.a2 / com.unitree.h2), so they ride on that
+// account too.
+export type RobotFamily = 'Go2' | 'As2' | 'G1' | 'R1' | 'H2';
 // Account families — cloud-account namespaces used for request signing.
-// R1 folds into the G1/Explorer account, so it isn't listed here.
+// R1 / As2 / H2 fold into the G1/Explorer account, so they aren't listed here.
 export const ROBOT_FAMILIES: ReadonlyArray<RobotFamily> = ['Go2', 'G1'];
 // Connect families — control targets the user can pick on the Connect
-// screen. R1 is a distinct humanoid (its own action set + motor figure)
-// even though it authenticates through the G1 account.
-export const CONNECT_FAMILIES: ReadonlyArray<RobotFamily> = ['Go2', 'G1', 'R1'];
+// screen. Each has its own action set, motor panel and mode map even when
+// it authenticates through the Explorer (G1) account.
+export const CONNECT_FAMILIES: ReadonlyArray<RobotFamily> = ['Go2', 'As2', 'R1', 'G1', 'H2'];
 const APP_NAME: Record<RobotFamily, string> = {
   Go2: 'Go2',
+  As2: 'B2',
   G1:  'B2',
   R1:  'B2',
+  H2:  'B2',
 };
 /** Human-readable label for the connect-side family pill. */
 export const FAMILY_LABEL: Record<RobotFamily, string> = {
   Go2: 'Go2',
+  As2: 'As2',
   G1:  'G1',
   R1:  'R1',
+  H2:  'H2',
 };
-/** Account-screen label — R1 shares the G1 account, so the account family
- *  pill shows the pair rather than implying they're separate logins. */
+/** Account-screen label — the Explorer robots share one account, so the
+ *  account family pill names the app rather than implying separate logins. */
 export const ACCOUNT_FAMILY_LABEL: Record<RobotFamily, string> = {
   Go2: 'Go2',
-  G1:  'G1 & R1',
-  R1:  'G1 & R1',
+  As2: 'Explorer',
+  G1:  'Explorer',
+  R1:  'Explorer',
+  H2:  'Explorer',
 };
 
-/** True for the Explorer-line humanoids (G1 + R1). They share the same
- *  WebRTC topic set, arm/sport command channels, BMS + dual-IMU payload
- *  shapes and lowstate-driven state reading — everything that diverges
- *  from the Go2 quadruped. Family-specific bits that differ *between* G1
- *  and R1 (action set, motor figure, mode→state map) branch on the exact
- *  family instead. */
+/** True for the robots driven by the Unitree Explorer app (G1, R1, As2, H2):
+ *  bashrunner version scripts, robot_type service, voice-service volume,
+ *  serial-number targeted discovery, two-step OTA. */
+export function isExplorerFamily(f: RobotFamily): boolean {
+  return f !== 'Go2';
+}
+
+/** True for the Explorer-line humanoids (G1, R1, H2). They share the same
+ *  WebRTC topic set, loco/arm command channels (7101 SetFsmId, 7106 arm),
+ *  BMS + dual-IMU payload shapes and lowstate-driven state reading —
+ *  everything that diverges from a quadruped. Family-specific bits that
+ *  differ between them (action set, motor figure, mode→state map) branch
+ *  on the exact family instead. */
 export function isG1Family(f: RobotFamily): boolean {
-  return f === 'G1' || f === 'R1';
+  return f === 'G1' || f === 'R1' || f === 'H2';
+}
+
+/** True for the quadrupeds (Go2, As2): sport-mode api ids 1001+, 12-motor
+ *  lowstate, foot force, sportmodestate odometry. */
+export function isQuadruped(f: RobotFamily): boolean {
+  return f === 'Go2' || f === 'As2';
+}
+
+/** Map a cloud device `series` string onto a connect family. The Explorer
+ *  app reports As2 as "A2" (CommonUtilsKt.isMachineA2 accepts "A2"/"As2"). */
+export function familyForSeries(series: string): RobotFamily | null {
+  const s = (series || '').toUpperCase();
+  if (s === 'GO2') return 'Go2';
+  if (s === 'A2' || s === 'AS2') return 'As2';
+  if (s === 'G1') return 'G1';
+  if (s === 'R1') return 'R1';
+  if (s === 'H2') return 'H2';
+  return null;
 }
 
 // Region selects which Unitree cloud endpoint the Vite proxy forwards to.
@@ -289,7 +322,7 @@ function readPersistedFamily(): RobotFamily {
     if (v === 'Go2' || v === 'G1') return v;
     // Migrate legacy values written before the family list was simplified
     // (anything other than Go2 maps onto the Explorer-line, now keyed as G1).
-    if (v === 'Explorer' || v === 'B2' || v === 'R1' || v === 'H1' || v === 'H2') {
+    if (v === 'Explorer' || v === 'B2' || v === 'R1' || v === 'H1' || v === 'H2' || v === 'As2') {
       localStorage.setItem('unitree_family', 'G1');
       return 'G1';
     }
@@ -304,7 +337,7 @@ function readPersistedFamily(): RobotFamily {
 function readPersistedConnectFamily(): RobotFamily {
   try {
     const v = localStorage.getItem('unitree_connect_family');
-    if (v === 'Go2' || v === 'G1' || v === 'R1') return v;
+    if (v && (CONNECT_FAMILIES as ReadonlyArray<string>).includes(v)) return v as RobotFamily;
   } catch { /* ignore */ }
   return 'Go2';
 }

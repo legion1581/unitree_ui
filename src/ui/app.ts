@@ -4,7 +4,7 @@ import { Joystick } from './components/joystick';
 import { GamepadManager } from './components/gamepad-manager';
 import { NavBar } from './components/status-bar';
 import { ActionBar, G1_STATE, g1ModeToState, r1ModeToState, go2DecodeState, go2McfSeedState,
-  GO2_MCF_SEED_STATES, G1_STATE_API_ID, R1_FSM_ERRORS, type RobotAction } from './components/action-bar';
+  GO2_MCF_SEED_STATES, G1_STATE_API_ID, R1_FSM_ERRORS, as2DecodeState, AS2_CMD, type RobotAction } from './components/action-bar';
 import { PipCamera } from './components/pip-camera';
 import { EmergencyStop, type InputSource } from './components/side-buttons';
 import { SettingsDrawer } from './components/settings-drawer';
@@ -22,7 +22,7 @@ import { log } from './logger';
 import { ThemeToggle } from './components/theme-toggle';
 import { AccountStatusIcon } from './components/account-status-icon';
 import { btBackend } from '../api/bt-backend';
-import { cloudApi, isG1Family } from '../api/unitree-cloud';
+import { cloudApi, isG1Family, isExplorerFamily } from '../api/unitree-cloud';
 import { theme } from './theme';
 import { connectLocal } from '../connection/local-connector';
 import { promptAesKey } from './components/aes-key-prompt';
@@ -383,9 +383,7 @@ export class App {
    *  Family pill on the cloud-prefs row. */
   private applyConnectionFamilyClass(): void {
     if (this.currentScreen !== 'connection') return;
-    const familyMod = cloudApi.connectFamily === 'G1' ? 'connection-family-g1'
-      : cloudApi.connectFamily === 'R1' ? 'connection-family-r1'
-      : 'connection-family-go2';
+    const familyMod = `connection-family-${cloudApi.connectFamily.toLowerCase()}`;
     this.root.className = `app-root connection-screen ${familyMod}`;
   }
 
@@ -484,7 +482,7 @@ export class App {
     // expose any mapping UI even though the URDF includes a mid360 LiDAR
     // (verified against the decompiled APK 1.9.3 — pages/ has no mapping
     // chunk and the G1 series subscription path skips rt/utlidar/*).
-    if (!isG1Family(cloudApi.connectFamily)) {
+    if (cloudApi.connectFamily === 'Go2') {
       const mapBtn = document.createElement('button');
       mapBtn.className = `hub-btn ${needsWebRTC ? 'hub-btn-disabled' : 'hub-btn-secondary'}`;
       mapBtn.innerHTML = `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg><span>Mapping</span>`;
@@ -563,7 +561,7 @@ export class App {
     // main-view and pip on tap. G1 has no 3D scene (camera is the only
     // view), so the PIP would be empty in one mode and redundant in the
     // other — skip it on humanoid families.
-    if (!isG1Family(cloudApi.connectFamily)) {
+    if (cloudApi.connectFamily === 'Go2') {
       this.pipCamera = new PipCamera(this.controlUi);
       if (this.videoStream) {
         this.pipCamera.setStream(this.videoStream);
@@ -609,10 +607,18 @@ export class App {
       // G1 upper-limb gestures carry topic=G1_ARM_REQUEST with api_id=7106,
       // Go2 rows have no topic and fall back to SPORT_MOD.
       const topic = action.topic ?? RTC_TOPIC.SPORT_MOD;
+      // As2 toggle rows (side gaits, hand stand, biped stand): the Explorer
+      // sends {"data":1} to enter and {"data":2} to leave when the robot is
+      // already in that state.
+      let param = action.param;
+      if (action.as2Toggle) {
+        const inState = this.actionBar?.currentQuadrupedState === action.go2State;
+        param = `{"data":${inState ? 2 : 1}}`;
+      }
       // publishRequestLogged opens a collapsed devtools group with the
       // structured request inside; the matching response comes through
       // logResponse() in handleTopicMessage.
-      const reqId = this.publishRequestLogged(topic, action.apiId, action.param, {
+      const reqId = this.publishRequestLogged(topic, action.apiId, param, {
         label: `action ${action.name}`,
         extra: {
           actionName: action.name,
@@ -624,7 +630,7 @@ export class App {
       // in error_code, so the highlight only sticks if we seed go2McfLast on a
       // successful send. Track the request id; apply when its response acks 0.
       if (
-        !isG1Family(cloudApi.connectFamily) &&
+        cloudApi.connectFamily === 'Go2' &&
         this.robotState.motionMode === 'mcf' &&
         reqId !== undefined &&
         action.go2State !== undefined &&
@@ -667,7 +673,9 @@ export class App {
       this.publishRequestLogged(RTC_TOPIC.VUI, 1004, undefined, { label: 'vui/get-volume' });
       this.publishRequestLogged(RTC_TOPIC.VUI, 1006, undefined, { label: 'vui/get-brightness' });
     }
-    this.publishRequestLogged(RTC_TOPIC.OBSTACLES_AVOID, 1002, undefined, { label: 'obstacles_avoid/get-state' });
+    if (cloudApi.connectFamily === 'Go2') {
+      this.publishRequestLogged(RTC_TOPIC.OBSTACLES_AVOID, 1002, undefined, { label: 'obstacles_avoid/get-state' });
+    }
   }
 
   private showStatusScreen(): void {
@@ -744,7 +752,9 @@ export class App {
       onRemoteIdSet: (id: string) => this.sendRemoteIdSet(id),
       onInternetRemoteToggle: (on: boolean) => this.sendInternetRemote(on),
       onInputSourceSelect: (id: string | null) => this.setActiveInputSource(id),
-      audio: {
+      // H2 has no audiohub service over WebRTC (requests time out), so no
+      // Audio Player there.
+      audio: cloudApi.connectFamily === 'H2' ? undefined : {
         api: isG1Family(cloudApi.connectFamily) ? G1_AUDIO_API : GO2_AUDIO_API,
         publishRequest: (apiId: number, payload: string) => this.publishAudioRequest(apiId, payload),
         getCachedList: () => this.audioListCache,
@@ -772,9 +782,11 @@ export class App {
       this.publishRequestLogged(RTC_TOPIC.VUI, 1004, undefined, { label: 'vui/get-volume' });
       this.publishRequestLogged(RTC_TOPIC.VUI, 1006, undefined, { label: 'vui/get-brightness' });
     }
-    this.publishRequestLogged(RTC_TOPIC.OBSTACLES_AVOID, 1002, undefined, { label: 'obstacles_avoid/get-state' });
+    if (cloudApi.connectFamily === 'Go2') {
+      this.publishRequestLogged(RTC_TOPIC.OBSTACLES_AVOID, 1002, undefined, { label: 'obstacles_avoid/get-state' });
+    }
     this.publishRequestLogged(RTC_TOPIC.PERMISSION_NET, 1001, undefined, { label: 'permission_net/get' });
-    if (!isG1Family(cloudApi.connectFamily)) {
+    if (cloudApi.connectFamily === 'Go2') {
       this.runBashScript('get_rfpower.sh');
     }
   }
@@ -925,7 +937,8 @@ export class App {
     // view. Skip Scene3D / Go2.glb load; mount the fullscreen video bg
     // immediately and lock viewMode to 'video' so the rest of the UI
     // (toggle, PIP) doesn't try to swap with a non-existent canvas.
-    if (isG1Family(cloudApi.connectFamily)) {
+    // As2 and H2 ship no 3D model in the Explorer either — same video view.
+    if (cloudApi.connectFamily !== 'Go2') {
       this.viewMode = 'video';
       this.videoBg = document.createElement('video');
       this.videoBg.id = 'video-bg';
@@ -1238,6 +1251,13 @@ export class App {
       // mainboard topic (temperature[0]), not in the IMU. Go2 reads it from
       // lowstate.temperature_ntc1, handled inline in handleLowState.
       this.dataHandler.subscribe(RTC_TOPIC.MAIN_BOARD_STATE);
+    } else if (cloudApi.connectFamily === 'As2') {
+      // As2 follows the Explorer's A2 path: battery + mainboard on their own
+      // topics, plus the second pack on secondary_bmsstate. No LiDAR switch —
+      // the Explorer never toggles it for A2.
+      this.dataHandler.subscribe(RTC_TOPIC.BMS_STATE);
+      this.dataHandler.subscribe(RTC_TOPIC.SECONDARY_BMS_STATE);
+      this.dataHandler.subscribe(RTC_TOPIC.MAIN_BOARD_STATE);
     } else {
       this.dataHandler.subscribe(RTC_TOPIC.ROBOT_ODOM);
       this.dataHandler.subscribe(RTC_TOPIC.LIDAR_ARRAY);
@@ -1257,7 +1277,10 @@ export class App {
 
     // APK init requests: firmware version, motion mode, gas sensor
     this.runBashScript('get_whole_packet_version.sh');
-    this.publishRequestLogged(RTC_TOPIC.MOTION_SWITCHER, 1001, undefined, { label: 'motion_switcher/get-mode' });
+    // H2 has no motion_switcher service (answers 7006).
+    if (cloudApi.connectFamily !== 'H2') {
+      this.publishRequestLogged(RTC_TOPIC.MOTION_SWITCHER, 1001, undefined, { label: 'motion_switcher/get-mode' });
+    }
     this.publishRequestLogged(RTC_TOPIC.GAS_SENSOR, 1002, undefined, { label: 'gas_sensor/get-state' });
 
     // Warm the audio-library cache so the player renders instantly when the
@@ -1268,7 +1291,7 @@ export class App {
     // G1 has dedicated hardware + software version scripts
     // (BaseRunner.GET_HARDWARE_VERSION, GET_SOFTWARE_VERSION) per
     // com/unitree/webrtc/data/BaseRunner.java in the decompiled apk.
-    if (isG1Family(cloudApi.connectFamily)) {
+    if (isExplorerFamily(cloudApi.connectFamily)) {
       this.runBashScript('get_hardware_version.sh');
       this.runBashScript('get_software_version.sh');
       this.runBashScript('get_ip_address.sh');
@@ -1430,6 +1453,9 @@ export class App {
         // struct directly (not wrapped under d.bms_state like in lowstate).
         this.handleLowState({ bms_state: msg.data });
         break;
+      case RTC_TOPIC.SECONDARY_BMS_STATE:
+        this.handleSecondaryBms(msg.data);
+        break;
       case RTC_TOPIC.SECONDARY_IMU:
         this.handleSecondaryImu(msg.data);
         break;
@@ -1501,7 +1527,9 @@ export class App {
       // Go2 lowstate carries 12 real motors followed by zeros; G1 has up to
       // 29 (12 legs + 3 waist + 14 arms). Slice family-aware so the status
       // page sees the full motor set on G1 but stays trim on Go2.
-      const motorLimit = isG1Family(cloudApi.connectFamily) ? 29 : 12;
+      // H2 has 31 joints (+ head pitch / yaw) in its 35-slot array; As2 12.
+      const fam = cloudApi.connectFamily;
+      const motorLimit = fam === 'H2' ? 31 : isG1Family(fam) ? 29 : 12;
       this.robotState.motorStates = d.motor_state.slice(0, motorLimit).map((m) => {
         // G1's per-motor temperature is an array [casing, winding]; Go2's is
         // a scalar. The summary bar only ever needs one number — pick the
@@ -1557,8 +1585,9 @@ export class App {
 
       // Voltage + temperatures shape diverges per family — see comments
       // below for the verified payload shapes.
-      if (isG1Family(cloudApi.connectFamily)) {
-        // G1 rt/lf/bmsstate (verified live capture):
+      if (isExplorerFamily(cloudApi.connectFamily)) {
+        // G1 rt/lf/bmsstate (verified live capture; As2 and H2 publish the
+        // same shape):
         //   bmsvoltage: [pack_mV, bat_mV, _]   ← pack scalar at [0], bat at [1]
         //   cell_vol:   [c0_mV, c1_mV, …]      ← per-cell, padded to 40
         //   temperature:[MOS, _, BAT1, RES, …] ← per BatteryDataViewmodel.kt
@@ -1608,7 +1637,7 @@ export class App {
     // Body/chassis temperature for the status bar. The official webview reads
     // it from lowstate.temperature_ntc1 on Go2 (signed byte); on G1 it arrives
     // on the mainboard topic instead — see handleMainBoardState.
-    if (!isG1Family(cloudApi.connectFamily) && typeof d.temperature_ntc1 === 'number') {
+    if (!isExplorerFamily(cloudApi.connectFamily) && typeof d.temperature_ntc1 === 'number') {
       this.navBar?.setBodyTemp(signByte(d.temperature_ntc1));
     }
     // On G1 the lowstate's imu_state IS the torso ("Body") IMU. The
@@ -1622,6 +1651,23 @@ export class App {
     }
 
     // Update status page if visible
+    if (this.currentScreen === 'status' && this.statusPage) {
+      this.statusPage.update(this.robotState);
+    }
+  }
+
+  // As2's second battery pack (rt/lf/secondary_bmsstate) — same payload as
+  // rt/lf/bmsstate. The Explorer shows both packs and warns on the lower soc.
+  private handleSecondaryBms(data: unknown): void {
+    const b = data as { soc?: number; current?: number; cycle?: number; bmsvoltage?: number[]; temperature?: number[] };
+    if (typeof b.soc !== 'number') return;
+    this.robotState.battery2 = {
+      percent: b.soc,
+      current: typeof b.current === 'number' ? b.current : 0,
+      voltage: Array.isArray(b.bmsvoltage) && typeof b.bmsvoltage[0] === 'number' ? b.bmsvoltage[0] : 0,
+      cycles: typeof b.cycle === 'number' ? b.cycle : 0,
+      temp: Array.isArray(b.temperature) && typeof b.temperature[0] === 'number' ? b.temperature[0] : 0,
+    };
     if (this.currentScreen === 'status' && this.statusPage) {
       this.statusPage.update(this.robotState);
     }
@@ -1668,8 +1714,10 @@ export class App {
       imu_state?: { quaternion?: number[] };
       mode?: number;
       fsm_id?: number;
+      fsm_mode?: number;
       gait_type?: number;
       error_code?: number;
+      foot_force?: number[];
     };
 
     // G1 publishes the current locomotion state in `fsm_id` rather than
@@ -1681,22 +1729,32 @@ export class App {
     if (d.position) this.robotState.position = d.position;
     if (d.velocity) this.robotState.velocity = d.velocity;
     if (currentMode !== undefined) this.robotState.mode = currentMode;
+    // As2 carries foot force on sportmodestate rather than lowstate.
+    if (cloudApi.connectFamily === 'As2' && Array.isArray(d.foot_force)) this.robotState.footForce = d.foot_force;
     if (d.gait_type !== undefined) this.robotState.gaitType = d.gait_type;
 
     // G1 / R1: feed sportState into the action bar so it can grey out
     // transitions the FSM would reject (Zero Torque / Preparation /
     // Squat-Up / Lie Up need current state = Damp). R1 shares the channel
     // but has its own mode enum (Run on 811, mode 3 = ZeroTorque).
-    if (isG1Family(cloudApi.connectFamily) && currentMode !== undefined) {
+    // H2: highlight / grey-out work on the raw fsm_id (plus fsm_mode, which
+    // is 1 while a dance, get-up or handshake runs).
+    if (cloudApi.connectFamily === 'H2') {
+      if (d.fsm_id !== undefined) this.actionBar?.setH2State(d.fsm_id, d.fsm_mode);
+    } else if (isG1Family(cloudApi.connectFamily) && currentMode !== undefined) {
       const toState = cloudApi.connectFamily === 'R1' ? r1ModeToState : g1ModeToState;
       this.actionBar?.setG1State(toState(currentMode));
+    }
+    // As2: its own `mode` table (the Explorer's Br map).
+    if (cloudApi.connectFamily === 'As2') {
+      this.actionBar?.setGo2State(as2DecodeState(d.mode));
     }
     // Go2: highlight the action-bar row matching the robot's live sport state
     // (the blue current-mode indicator). Decoded straight from
     // LF_SPORT_MOD_STATE — relies on the robot, no optimistic guessing. The
     // motion_switcher name selects the mechanism: "mcf" reports the mode in
     // error_code; the other modes report it in the small `mode` enum.
-    if (!isG1Family(cloudApi.connectFamily)) {
+    if (cloudApi.connectFamily === 'Go2') {
       this.actionBar?.setGo2State(go2DecodeState(
         { mode: d.mode, gait_type: d.gait_type, error_code: d.error_code },
         this.robotState.motionMode,
@@ -2640,6 +2698,13 @@ export class App {
         7101,
         '{"data":1}',
         { priority: true, label: 'estop g1: damp (G1State data=1)' },
+      );
+    } else if (cloudApi.connectFamily === 'As2') {
+      this.publishRequestLogged(
+        RTC_TOPIC.SPORT_MOD,
+        AS2_CMD.Damp,
+        '{}',
+        { priority: true, label: 'estop as2: damp' },
       );
     } else {
       this.publishRequestLogged(

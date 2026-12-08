@@ -38,9 +38,11 @@ const DEFAULT_SCAN_TIMEOUT = 3000;
 const FAMILY_GROUPS: Record<string, string[]> = {
   Go2: ['231.1.1.1'],
   G1:  ['231.1.1.2', '239.255.1.1'],
-  // R1 is an Explorer-line humanoid and announces on the same multicast
-  // groups as G1 (same webrtc_dds_bridge multicast_responder.py).
+  // R1, As2 and H2 are Explorer-line robots and announce on the same
+  // multicast groups as G1 (same webrtc_dds_bridge multicast_responder.py).
   R1:  ['231.1.1.2', '239.255.1.1'],
+  As2: ['231.1.1.2', '239.255.1.1'],
+  H2:  ['231.1.1.2', '239.255.1.1'],
 };
 
 function groupsForFamily(family: string): string[] {
@@ -48,7 +50,7 @@ function groupsForFamily(family: string): string[] {
 }
 
 // Discovery bucket: the multicast groups (and thus who can reply to a scan)
-// split by chassis class, not exact family — the Explorer humanoids (G1 / R1)
+// split by chassis class, not exact family — the Explorer robots (G1 / R1 / As2 / H2)
 // share one group set, Go2 has its own. Used to drop genuinely cross-class
 // replies without dropping an R1 robot from a G1 scan (or vice versa).
 function familyBucket(family: string): 'go2' | 'explorer' {

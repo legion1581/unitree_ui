@@ -94,6 +94,15 @@ export interface RobotAction {
    *  live state decoded from LF_SPORT_MOD_STATE via go2DecodeState(). Only
    *  persistent modes carry one (one-shot tricks don't). */
   go2State?: string;
+  /** As2 only: a toggle row (side gaits, hand stand, biped stand). The
+   *  Explorer sends {"data":1} to enter and {"data":2} to leave when the
+   *  robot is already in that state; app.ts picks the value at click time. */
+  as2Toggle?: boolean;
+  /** H2 only: the fsm_id this row requests (and the one that highlights it
+   *  while the robot reports it on LF_SPORT_MOD_STATE). */
+  fsmId?: number;
+  /** H2 only: row kind for the grey-out rules (h2RowEnabled). */
+  h2Kind?: 'gesture' | 'dance';
 }
 
 // Go2 sport-state decoding. The robot runs one of several motion-control modes
@@ -249,6 +258,8 @@ const wrap = (n: number): string => `{"data":${n}}`;
 const GO2: ReadonlyArray<RobotFamily> = ['Go2'];
 const G1:  ReadonlyArray<RobotFamily> = ['G1'];
 const R1:  ReadonlyArray<RobotFamily> = ['R1'];
+const AS2: ReadonlyArray<RobotFamily> = ['As2'];
+const H2:  ReadonlyArray<RobotFamily> = ['H2'];
 
 /** Go2 actions (tricks/gestures) — fire to rt/api/sport/request. */
 export const GO2_ACTIONS: RobotAction[] = [
@@ -393,18 +404,190 @@ export const R1_MODES: RobotAction[] = [
   { topic: RTC_TOPIC.SPORT_MOD, apiId: G1_STATE_API_ID, param: wrap(608), name: 'Jeet Kune Do', icon: '/icons/g1/icon_model_combat.svg',      families: R1 }, // jiequandao 截拳道
 ];
 
+// ── As2 ───────────────────────────────────────────────────────────────
+// As2 rides on the quadruped sport channel (rt/api/sport/request) but with its
+// own api ids — 1016-1021 mean something else than on Go2. Rows below follow
+// the Explorer 2.2.0 A2 builder (`Ume`): modelCmdList = Damp / Stand /
+// Lie Down / Run / Climb / Left side / Right side / Hand Stand / Biped, and
+// activeCmdList = Turn Over (RecoveryStand) / Front / Back somersault. The
+// gestures 1022-1032 are not in the app; they come from the As2 sport service
+// (unitree_webrtc_connect AS2_SPORT_CMD) and return when the move finishes.
+// go2State carries the As2 state key decoded by as2DecodeState().
+export const AS2_CMD = {
+  Damp: 1001, BalanceStand: 1002, StopMove: 1003, StandUp: 1004, StandDown: 1005,
+  RecoveryStand: 1006, Move: 1008, SwitchGait: 1011, LeftSideGait: 1016,
+  RightSideGait: 1017, HandStand: 1018, BipedStand: 1019, FrontSomersault: 1020,
+  BackSomersault: 1021, Greeting: 1022, Heart: 1023, Content: 1024, Dance1: 1025,
+  Dance2: 1026, Handshake: 1027, Stretch: 1028, Sit: 1029, FrontJump: 1030,
+  PushUp: 1031, UpJump: 1032,
+} as const;
+
+/** As2 `mode` (LF_SPORT_MOD_STATE) → row key. The Explorer's `Br` table:
+ *  0 Damp, 1 LieDown, 2 StandUp (lock), 3 BalanceStand (normal walk), 4 Run,
+ *  5 Stair, 6/7 side gaits, 8 StandOut (hand stand), 9 Stand (biped),
+ *  12 RecoveryStand. Anything else (13+ = postures and gestures) shows as
+ *  BalanceStand, as in the app. */
+const AS2_MODE_MAP: Record<number, string> = {
+  0: 'damping', 1: 'lieDown', 2: 'jointLock', 3: 'balanceStand', 4: 'run',
+  5: 'stair', 6: 'leftSideGait', 7: 'rightSideGait', 8: 'handStand',
+  9: 'bipedStand', 12: 'recoveryStand',
+};
+export function as2DecodeState(mode: number | undefined): string {
+  if (mode === undefined || !Number.isFinite(mode)) return 'balanceStand';
+  return AS2_MODE_MAP[mode] ?? 'balanceStand';
+}
+
+/** As2 actions (one-shot moves) — rt/api/sport/request. */
+export const AS2_ACTIONS: RobotAction[] = [
+  { apiId: AS2_CMD.RecoveryStand,   name: 'Turn Over',   icon: '/icons/g1/icon_active_turnOver.svg',    families: AS2 },
+  { apiId: AS2_CMD.Greeting,        name: 'Greeting',    icon: '/icons/g1/icon_active_newYear.svg',     families: AS2 },
+  { apiId: AS2_CMD.Handshake,       name: 'Shake Hand',  icon: '/icons/g1/icon_active_shakeHands.svg',  families: AS2 },
+  { apiId: AS2_CMD.Heart,           name: 'Heart',       icon: '/icons/g1/icon_active_showHeart.svg',   families: AS2 },
+  { apiId: AS2_CMD.Content,         name: 'Happy',       icon: '/icons/g1/icon_active_happy.svg',       families: AS2 },
+  { apiId: AS2_CMD.Stretch,         name: 'Stretch',     icon: '/icons/g1/icon_active_stretch.svg',     families: AS2 },
+  { apiId: AS2_CMD.Sit,             name: 'Sit Down',    icon: '/icons/g1/icon_active_sitDown.svg',     families: AS2 },
+  { apiId: AS2_CMD.Dance1,          name: 'Dance 1',     icon: '/icons/g1/icon_active_dance1.svg',      families: AS2 },
+  { apiId: AS2_CMD.Dance2,          name: 'Dance 2',     icon: '/icons/g1/icon_active_dance2.svg',      families: AS2 },
+  { apiId: AS2_CMD.FrontJump,       name: 'Jump Fwd',    icon: '/icons/g1/icon_active_jumpForward.svg', families: AS2 },
+  { apiId: AS2_CMD.UpJump,          name: 'Jump Up',     icon: '/icons/g1/icon_active_pounceForward.svg', families: AS2 },
+  { apiId: AS2_CMD.PushUp,          name: 'Push Up',     icon: '/icons/g1/icon_active_bow.svg',         families: AS2 },
+  { apiId: AS2_CMD.FrontSomersault, name: 'Front Flip',  icon: '/sprites/icon_flip_forward.png',        families: AS2 },
+  { apiId: AS2_CMD.BackSomersault,  name: 'Back Flip',   icon: '/icons/g1/icon_active_rollOver.svg',    families: AS2 },
+];
+
+/** As2 modes (persistent states) — rt/api/sport/request. */
+export const AS2_MODES: RobotAction[] = [
+  { apiId: AS2_CMD.Damp,          name: 'Damping',     icon: '/icons/g1/icon_model_damping.svg',        families: AS2, go2State: 'damping' },
+  { apiId: AS2_CMD.BalanceStand,  name: 'Stand',       icon: '/icons/g1/icon_model_stand.svg',          families: AS2, go2State: 'balanceStand' },
+  { apiId: AS2_CMD.StandDown,     name: 'Lie Down',    icon: '/icons/g1/icon_active_lieDown.svg',       families: AS2, go2State: 'lieDown' },
+  { apiId: AS2_CMD.StandUp,       name: 'Lock',        icon: '/icons/g1/icon_model_locking.svg',        families: AS2, go2State: 'jointLock' },
+  { apiId: AS2_CMD.SwitchGait,    name: 'Run',         icon: '/icons/g1/icon_model_run.svg',            families: AS2, go2State: 'run',   param: '{"data":1}' },
+  { apiId: AS2_CMD.SwitchGait,    name: 'Climb',       icon: '/icons/g1/icon_model_climbingStairs.svg', families: AS2, go2State: 'stair', param: '{"data":2}' },
+  { apiId: AS2_CMD.LeftSideGait,  name: 'Left Side',   icon: '/icons/g1/icon_model_sideStep.svg',       families: AS2, go2State: 'leftSideGait',  as2Toggle: true },
+  { apiId: AS2_CMD.RightSideGait, name: 'Right Side',  icon: '/icons/g1/icon_model_sideStep.svg',       families: AS2, go2State: 'rightSideGait', as2Toggle: true },
+  { apiId: AS2_CMD.HandStand,     name: 'Hand Stand',  icon: '/icons/g1/icon_model_hand_stand.svg',     families: AS2, go2State: 'handStand',     as2Toggle: true },
+  { apiId: AS2_CMD.BipedStand,    name: 'Biped Stand', icon: '/icons/g1/icon_model_a2_stand.svg',       families: AS2, go2State: 'bipedStand',    as2Toggle: true },
+];
+
+// ── H2 ────────────────────────────────────────────────────────────────
+// H2 is driven through SetFsmId (7101, {"data": fsm_id}) on the sport channel
+// and the shared arm service (7106 on rt/api/arm/request). SetFsmId always
+// answers 0 — a target the current state does not allow is dropped silently —
+// so the grey-out rules in h2RowEnabled() mirror the on-robot transition
+// table instead of waiting for an error. The Explorer webview has no H2 bar;
+// ids and rules are the ones verified for unitree_webrtc_sdk (docs/h2).
+export const H2_FSM = {
+  Passive: 1, Protection: 2, Sit: 3, FixStand: 4, Mimic: 550, HybridWalk: 601,
+  WalkNew: 701, PhaseWalk: 703, GetUp: 802, LieDown: 803, Inbox: 1100, ReadyBox: 1101,
+} as const;
+const H2_MIMIC_BASE = 550000;
+const H2_WALK_STATES: ReadonlyArray<number> = [H2_FSM.HybridWalk, H2_FSM.WalkNew, H2_FSM.PhaseWalk];
+
+const h2Fsm = (fsmId: number, name: string, icon: string): RobotAction => ({
+  topic: RTC_TOPIC.SPORT_MOD, apiId: G1_STATE_API_ID, param: wrap(fsmId), fsmId, name, icon, families: H2,
+});
+const h2Arm = (id: number, name: string, icon: string): RobotAction => ({
+  topic: RTC_TOPIC.G1_ARM_REQUEST, apiId: G1_UPPER_LIMBS_API_ID, param: wrap(id), h2Kind: 'gesture', name, icon, families: H2,
+});
+const h2Dance = (motion: number, name: string): RobotAction => ({
+  topic: RTC_TOPIC.SPORT_MOD, apiId: G1_STATE_API_ID, param: wrap(H2_MIMIC_BASE + motion), h2Kind: 'dance', name,
+  icon: motion % 2 ? '/icons/g1/icon_active_dance2.svg' : '/icons/g1/icon_active_dance1.svg', families: H2,
+});
+
+/** H2 actions: whole-body dances (550000 + motion id) and the arm presets. */
+export const H2_ACTIONS: RobotAction[] = [
+  h2Arm(27, 'Handshake',     '/icons/g1/icon_active_shakeHands.svg'),
+  h2Arm(18, 'High Five',     '/icons/g1/icon_active_highFiveCmd.svg'),
+  h2Arm(19, 'Hug',           '/icons/g1/icon_active_hug.svg'),
+  h2Arm(26, 'High Wave',     '/icons/g1/icon_active_hightWave.svg'),
+  h2Arm(17, 'Clap',          '/icons/g1/icon_active_clamp.svg'),
+  h2Arm(25, 'Face Wave',     '/icons/g1/icon_active_lowWave.svg'),
+  h2Arm(12, 'Left Kiss',     '/icons/g1/icon_active_blowKiss.svg'),
+  h2Arm(20, 'Arm Heart',     '/icons/g1/icon_active_makeHeartBothHands.svg'),
+  h2Arm(21, 'Right Heart',   '/icons/g1/icon_active_makeHeartSingleHands.svg'),
+  h2Arm(24, 'X-Ray',         '/icons/g1/icon_active_ultramanRay.svg'),
+  h2Arm(15, 'Hands Up',      '/icons/g1/icon_active_bothHandsUp.svg'),
+  h2Arm(23, 'Right Hand Up', '/icons/g1/icon_active_singleHandsUp.svg'),
+  h2Arm(22, 'Reject',        '/icons/g1/icon_active_refuse.svg'),
+  h2Arm(36, 'Forward Push',  '/icons/g1/icon_active_forwardPush.svg'),
+  h2Arm(37, 'Nod',           '/icons/g1/icon_active_bow.svg'),
+  h2Arm(38, 'Shake Head',    '/icons/g1/icon_active_turnWave.svg'),
+  h2Arm(99, 'Release Arm',   '/icons/g1/icon_active_shakeHands.svg'),
+  h2Dance(402, 'Dance 402'),
+  h2Dance(403, 'Dance 403'),
+  h2Dance(404, 'Dance 404'),
+  h2Dance(405, 'Dance 405'),
+];
+
+/** H2 modes: the FSM states reachable over SetFsmId. */
+export const H2_MODES: RobotAction[] = [
+  h2Fsm(H2_FSM.Passive,    'Damping',     '/icons/g1/icon_model_damping.svg'),
+  h2Fsm(H2_FSM.FixStand,   'Fix Stand',   '/icons/g1/icon_model_preparation.svg'),
+  h2Fsm(H2_FSM.HybridWalk, 'Walk',        '/icons/g1/icon_model_g1_walk.svg'),
+  h2Fsm(H2_FSM.PhaseWalk,  'Phase Walk',  '/icons/g1/icon_model_walk.svg'),
+  h2Fsm(H2_FSM.WalkNew,    'Walk (Remote)', '/icons/g1/icon_model_keepMoving.svg'),
+  h2Fsm(H2_FSM.GetUp,      'Get Up',      '/icons/g1/icon_model_lieUp.svg'),
+  h2Fsm(H2_FSM.LieDown,    'Lie Down',    '/icons/g1/icon_active_lieDown.svg'),
+  h2Fsm(H2_FSM.Sit,        'Sit',         '/icons/g1/icon_model_seating.svg'),
+  h2Fsm(H2_FSM.Protection, 'Protection',  '/icons/g1/icon_model_squat.svg'),
+  h2Fsm(H2_FSM.Inbox,      'Box Guard',   '/icons/g1/icon_model_combat.svg'),
+  h2Fsm(H2_FSM.ReadyBox,   'Box Ready',   '/icons/g1/icon_model_standActive.svg'),
+];
+
+/** H2 grey-out rules — the on-robot transition table (SetFsmId drops what it
+ *  cannot reach, without an error):
+ *    Passive / Protection / Sit / FixStand  ← any state
+ *    HybridWalk (601)    ← FixStand, 701, 703, 550, 1100
+ *    PhaseWalk / WalkNew ← the other walking states, 550
+ *    LieDown / Inbox     ← a walking state
+ *    GetUp / ReadyBox    ← Passive
+ *    dances              ← a walking state with fsm_mode 0
+ *    arm gestures        ← PhaseWalk (703) only; everywhere else → 7404
+ *  `fsm` undefined (no state yet) keeps everything enabled. */
+export function h2RowEnabled(a: RobotAction, fsm: number | undefined, fsmMode: number | undefined): boolean {
+  if (fsm === undefined) return true;
+  if (a.h2Kind === 'gesture') return fsm === H2_FSM.PhaseWalk;
+  if (a.h2Kind === 'dance') return H2_WALK_STATES.includes(fsm) && !fsmMode;
+  switch (a.fsmId) {
+    case H2_FSM.HybridWalk:
+      return fsm === H2_FSM.FixStand || fsm === H2_FSM.WalkNew || fsm === H2_FSM.PhaseWalk
+        || fsm === H2_FSM.Mimic || fsm === H2_FSM.Inbox;
+    case H2_FSM.PhaseWalk:
+    case H2_FSM.WalkNew:
+      return (H2_WALK_STATES.includes(fsm) || fsm === H2_FSM.Mimic) && fsm !== a.fsmId;
+    case H2_FSM.LieDown:
+    case H2_FSM.Inbox:
+      return H2_WALK_STATES.includes(fsm);
+    case H2_FSM.GetUp:
+    case H2_FSM.ReadyBox:
+      return fsm === H2_FSM.Passive;
+    default:
+      return true;
+  }
+}
+
 // Legacy aliases retained so anything importing the old names keeps working.
 export const ALL_ACTIONS = GO2_ACTIONS;
 export const ALL_MODES = GO2_MODES;
 
 /** Pick the action / mode list for the given (or current) family. */
 export function actionsForFamily(family: RobotFamily = cloudApi.connectFamily): RobotAction[] {
-  if (family === 'R1') return R1_ACTIONS;
-  return family === 'G1' ? G1_ACTIONS : GO2_ACTIONS;
+  switch (family) {
+    case 'As2': return AS2_ACTIONS;
+    case 'G1':  return G1_ACTIONS;
+    case 'R1':  return R1_ACTIONS;
+    case 'H2':  return H2_ACTIONS;
+    default:    return GO2_ACTIONS;
+  }
 }
 export function modesForFamily(family: RobotFamily = cloudApi.connectFamily): RobotAction[] {
-  if (family === 'R1') return R1_MODES;
-  return family === 'G1' ? G1_MODES : GO2_MODES;
+  switch (family) {
+    case 'As2': return AS2_MODES;
+    case 'G1':  return G1_MODES;
+    case 'R1':  return R1_MODES;
+    case 'H2':  return H2_MODES;
+    default:    return GO2_MODES;
+  }
 }
 
 /** Whether this action is supported on the given (or current) robot family. */
@@ -536,6 +719,9 @@ export class ActionBar {
    *  LF_SPORT_MOD_STATE.mode, set via setGo2State(). undefined = no active
    *  persistent mode (idle/unknown) → nothing highlighted. */
   private go2State: string | undefined;
+  /** H2 fsm_id / fsm_mode from LF_SPORT_MOD_STATE, set via setH2State(). */
+  private h2Fsm: number | undefined;
+  private h2FsmMode: number | undefined;
 
   // Items that appear in the shortcut bar
   private shortcuts: ShortcutRef[];
@@ -812,6 +998,9 @@ export class ActionBar {
    *  "blue" current-mode indicator in the Unitree app. G1 matches on g1Key
    *  vs the FSM state; Go2 matches on go2State vs the decoded `mode`. */
   private isCurrentMode(action: RobotAction): boolean {
+    if (cloudApi.connectFamily === 'H2') {
+      return action.fsmId !== undefined && action.fsmId === this.h2Fsm;
+    }
     if (isG1Family(cloudApi.connectFamily)) {
       return action.g1Key !== undefined && action.g1Key === this.g1State;
     }
@@ -827,6 +1016,7 @@ export class ActionBar {
     // not the full FSM transition table: the webview leaves a row live and lets
     // the robot answer 1001, and so do we.
     if (cloudApi.connectFamily === 'R1') return !r1RowDisabled(action, this.g1State, type);
+    if (cloudApi.connectFamily === 'H2') return h2RowEnabled(action, this.h2Fsm, this.h2FsmMode);
     if (!isG1Family(cloudApi.connectFamily)) return true;
     return actionEnabledForG1State(action, this.g1State, type);
   }
@@ -848,6 +1038,20 @@ export class ActionBar {
     this.go2State = state;
     this.buildShortcutItems();
     if (this.popup) this.rebuildPopupGrid();
+  }
+
+  /** Called by the host (app.ts) when LF_SPORT_MOD_STATE arrives for H2. */
+  setH2State(fsmId: number | undefined, fsmMode: number | undefined): void {
+    if (this.h2Fsm === fsmId && this.h2FsmMode === fsmMode) return;
+    this.h2Fsm = fsmId;
+    this.h2FsmMode = fsmMode;
+    this.buildShortcutItems();
+    if (this.popup) this.rebuildPopupGrid();
+  }
+
+  /** The As2 / Go2 state key currently highlighted (used for As2 toggles). */
+  get currentQuadrupedState(): string | undefined {
+    return this.go2State;
   }
 
   private openPopupInEditMode(): void {

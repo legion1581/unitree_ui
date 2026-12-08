@@ -121,9 +121,12 @@ export class SettingsPage {
     const content = document.createElement('div');
     content.className = 'page-content';
 
-    const isG1 = isG1Family(callbacks.family ?? 'Go2');
-    // isG1 covers the humanoid family (G1 + R1); the waist motor is G1-only.
-    const isActualG1 = (callbacks.family ?? 'Go2') === 'G1';
+    const family = callbacks.family ?? 'Go2';
+    // Quadruped-only: head lamp (Go2 + As2). Go2-only: status LED, obstacle
+    // avoidance, LiDAR, RF remote radio. G1-only: waist lock.
+    const isGo2 = family === 'Go2';
+    const hasLamp = !isG1Family(family);
+    const isActualG1 = family === 'G1';
 
     // ── Multimedia ── speaker + lamp (audio + lighting output).
     const multimedia = this.buildCategory('Multimedia');
@@ -143,7 +146,7 @@ export class SettingsPage {
       // percentage (×10), matching the speaker-volume read-out.
       volumePercent,
     ));
-    if (!isG1) {
+    if (hasLamp) {
       multimedia.appendChild(this.buildSliderSection(
         'Head Lamp',
         'Front flashlight brightness (0 = off).',
@@ -158,7 +161,7 @@ export class SettingsPage {
         },
       ));
       // RGB status LED — colour swatches + blink toggle + off (vui 1007/1008).
-      if (callbacks.onLedSet && callbacks.onLedOff) {
+      if (isGo2 && callbacks.onLedSet && callbacks.onLedOff) {
         multimedia.appendChild(this.buildLedSection(callbacks.onLedSet, callbacks.onLedOff));
       }
     }
@@ -166,7 +169,7 @@ export class SettingsPage {
 
     // ── Navigation ── obstacle avoidance + LiDAR (perception / motion).
     // Both are quadruped-only — G1 has no equivalents.
-    if (!isG1) {
+    if (isGo2) {
       const navigation = this.buildCategory('Navigation');
       navigation.appendChild(this.buildToggleSection(
         'Obstacle Avoidance',
@@ -210,7 +213,7 @@ export class SettingsPage {
         (el) => { this.waistToggleEl = el; },
       ));
     }
-    if (!isG1 && callbacks.onRemoteSwitchToggle && callbacks.onRemoteIdSet) {
+    if (isGo2 && callbacks.onRemoteSwitchToggle && callbacks.onRemoteIdSet) {
       other.appendChild(this.buildRemoteControlSection());
     }
     if (callbacks.onInternetRemoteToggle) {

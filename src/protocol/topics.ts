@@ -63,6 +63,9 @@ export const RTC_TOPIC = {
   G1_DEX3_LEFT_STATE: 'rt/lf/dex3/left/state',
   G1_DEX3_RIGHT_STATE: 'rt/lf/dex3/right/state',
   BMS_STATE: 'rt/lf/bmsstate',
+  // As2 carries two battery packs; the second one is published here with the
+  // same payload shape as BMS_STATE (Explorer 2.2.0 topic A2_BMS_STATE).
+  SECONDARY_BMS_STATE: 'rt/lf/secondary_bmsstate',
   // G1/R1/H1 mainboard state. Carries the chassis ("Body") temperature the
   // official webview status bar shows — temperature[0], signed-byte. Go2 has
   // no mainboard topic; its body temp rides in lowstate as temperature_ntc1.

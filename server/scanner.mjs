@@ -25,15 +25,18 @@ import http from 'node:http';
 const FAMILY_GROUPS = {
   Go2: ['231.1.1.1'],
   G1:  ['231.1.1.2', '239.255.1.1'],
-  // R1 is an Explorer-line humanoid; same multicast groups as G1.
+  // R1, As2 and H2 are Explorer-line robots; same multicast groups as G1
+  // (same webrtc_dds_bridge multicast_responder.py, SN-gated).
   R1:  ['231.1.1.2', '239.255.1.1'],
+  As2: ['231.1.1.2', '239.255.1.1'],
+  H2:  ['231.1.1.2', '239.255.1.1'],
 };
 const QUERY_PORT = 10131;
 const RECV_PORT = 10134;
 const DEFAULT_TIMEOUT = 3000;
 const HTTP_PORT = parseInt(process.env.SCANNER_PORT || '3001', 10);
 
-/** Discovery bucket: the Explorer humanoids (G1 / R1) share one multicast
+/** Discovery bucket: the Explorer robots (G1 / R1 / As2 / H2) share one multicast
  *  group set, Go2 has its own. Used so a genuinely cross-class reply is
  *  dropped while an R1 robot still shows up on a G1 scan (and vice versa). */
 function familyBucket(family) {

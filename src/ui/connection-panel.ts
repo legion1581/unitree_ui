@@ -1,7 +1,7 @@
 import type { ConnectionMode, ConnectionConfig } from '../types';
 import { MODE_LABELS, DEFAULT_AP_IP } from '../connection/modes';
 import { scanForRobots, type ScanResult } from '../connection/network-scan';
-import { cloudApi, FAMILY_LABEL, CONNECT_FAMILIES, isG1Family, type RobotDevice } from '../api/unitree-cloud';
+import { cloudApi, FAMILY_LABEL, CONNECT_FAMILIES, isExplorerFamily, familyForSeries, type RobotDevice } from '../api/unitree-cloud';
 import { buildCloudPrefsRow } from './components/cloud-prefs';
 
 export type ConnectHandler = (config: ConnectionConfig) => void;
@@ -212,7 +212,7 @@ export class ConnectionPanel {
     // Go2 firmware doesn't gate multicast replies on the SN field, so the
     // regular Scan button is sufficient there.
     const snRow = this.container.querySelector('#scan-sn-row') as HTMLElement | null;
-    if (snRow) snRow.style.display = (!isRemote && isG1Family(cloudApi.connectFamily)) ? '' : 'none';
+    if (snRow) snRow.style.display = (!isRemote && isExplorerFamily(cloudApi.connectFamily)) ? '' : 'none';
     this.robotPickerGroup.style.display = isRemote && cloudApi.isLoggedIn && this.devices.length > 1 ? '' : 'none';
 
     // Inline hint under the mode selector covers the remaining cases:
@@ -314,7 +314,7 @@ export class ConnectionPanel {
       // in order: typed value → first cloud-bound device of this family
       // → empty (connector will fall back to promptKey).
       const typedSn = this.scanSnInput.value.trim();
-      const familyDevs = this.devices.filter((d) => d.series.toUpperCase() === cloudApi.connectFamily.toUpperCase());
+      const familyDevs = this.devices.filter((d) => familyForSeries(d.series) === cloudApi.connectFamily);
       const sn = typedSn || (familyDevs.length === 1 ? familyDevs[0].sn : '');
       this.onConnect({
         mode,
