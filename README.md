@@ -28,7 +28,7 @@ Built with TypeScript, Three.js, and Vite.
 | Family | Firmware |
 |--------|----------|
 | **Go2** | 1.0.19 – 1.0.25, 1.1.1 – 1.1.15 *(latest)* |
-| **G1**  | 1.2.0 – 1.4.5, 1.5.1+ *(latest)* |
+| **G1**  | 1.2.0 – 1.4.5, 1.5.1 – 1.5.6 *(latest)* |
 | **R1**  | 1.4.2 *(latest)* |
 | **As2** | 2.0.2 |
 | **H2**  | 1.0.3 |
@@ -37,6 +37,11 @@ R1 shares the humanoid control channel with G1, so it inherits the same modes,
 arm gestures, status panels and e-stop. Its own FSM state ids differ — Run rides
 on 811 (`AmpMotion22Dof`) rather than 801, and it adds the dance / martial-arts
 set — all catalogued in [R1 Action List](docs/r1_action_list.md).
+
+On G1 firmware 1.5.3 and later the arm gestures follow the current Explorer app:
+they play as whole-body mimic motions (plus Welcome Dance), and a held gesture is
+released before the next one or a mode change. Older firmware keeps the arm
+service gestures.
 
 As2 and H2 live in the Unitree Explorer app, so they sign in with the same
 Explorer account as G1 / R1 and use the per-device AES key on the LAN.

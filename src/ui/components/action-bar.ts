@@ -40,6 +40,10 @@ export function g1ModeToState(mode: number | undefined): G1State {
     case 501: return G1_STATE.Walk2;
     case 503: return G1_STATE.Dance;
     case 706: return G1_STATE.Squat;
+    // 550 = a mimic motion (firmware ≥ 1.5.3 gestures, Welcome Dance) is
+    // playing; the robot falls back to 802 when it ends. The Explorer's `qo`
+    // map counts it as Run too.
+    case 550:
     case 801:
     case 802: return G1_STATE.Run;
     case 812: return G1_STATE.Climb;
@@ -103,6 +107,12 @@ export interface RobotAction {
   fsmId?: number;
   /** H2 only: row kind for the grey-out rules (h2RowEnabled). */
   h2Kind?: 'gesture' | 'dance';
+  /** G1 firmware ≥ 1.5.3 only: the mimic motion id this gesture plays
+   *  (SetFsmId 550000 + id). app.ts uses it with rt/arm/action/state to
+   *  release a held gesture before playing another one. */
+  g1MimicId?: number;
+  /** G1 firmware ≥ 1.5.3 only: this row releases the gesture in progress. */
+  g1Release?: boolean;
 }
 
 // Go2 sport-state decoding. The robot runs one of several motion-control modes
@@ -324,6 +334,64 @@ export const G1_ACTIONS: RobotAction[] = [
   // No dedicated releaseArm icon yet — reuse shakeHands.svg as a placeholder.
   { topic: RTC_TOPIC.G1_ARM_REQUEST, apiId: G1_UPPER_LIMBS_API_ID, param: wrap(99), g1Key: 'releaseArm',          name: 'Release Arm',   icon: '/icons/g1/icon_active_shakeHands.svg',           families: G1 },
 ];
+
+/** G1 firmware ≥ 1.5.3: the Explorer (2.2.0, `l2e`) plays gestures as mimic
+ *  motions — SetFsmId 7101 with data 550000 + id on rt/api/sport/request. The
+ *  robot enters FSM 550, some gestures hold their pose (`holding` on
+ *  rt/arm/action/state) until released with 7100 {fsm_id:550, api_id:2,
+ *  motion_paused:false}, and it falls back to 802 when done. The 7106 arm
+ *  service still answers on 1.5.6, but this is what the official app sends.
+ *  Release Arm is our own row (the Explorer releases by tapping the running
+ *  gesture again, which we also do). */
+const G1_MIMIC_BASE = 550000;
+const G1_RELEASE_API_ID = 7100;
+export const G1_RELEASE_PARAM = '{"fsm_id":550,"api_id":2,"motion_paused":false}';
+/** Welcome Dance (mimic 574): not released but interrupted with Run. */
+export const G1_WELCOME_DANCE_ID = 574;
+const g1Mimic = (id: number, g1Key: string, name: string, icon: string): RobotAction => ({
+  topic: RTC_TOPIC.SPORT_MOD, apiId: G1_STATE_API_ID, param: wrap(G1_MIMIC_BASE + id),
+  g1Key, g1MimicId: id, name, icon: `/icons/g1/${icon}.svg`, families: G1,
+});
+export const G1_ACTIONS_V153: RobotAction[] = [
+  g1Mimic(552, 'shakeHands_1',            'Handshake',     'icon_active_shakeHands'),
+  g1Mimic(541, 'highFive',                'High Five',     'icon_active_highFiveCmd'),
+  g1Mimic(542, 'hug',                     'Hug',           'icon_active_hug'),
+  g1Mimic(565, 'hightWave',               'High Wave',     'icon_active_hightWave'),
+  g1Mimic(535, 'clamp',                   'Clap',          'icon_active_clamp'),
+  g1Mimic(566, 'lowWave',                 'Face Wave',     'icon_active_lowWave'),
+  g1Mimic(527, 'blowKiss',                'Left Kiss',     'icon_active_blowKiss'),
+  g1Mimic(561, 'makeHeartBothHands_v153', 'Arm Heart',     'icon_active_makeHeartBothHands'),
+  g1Mimic(563, 'ultramanRay',             'X-Ray',         'icon_active_ultramanRay'),
+  g1Mimic(529, 'bothHandsUp',             'Hands Up',      'icon_active_bothHandsUp'),
+  g1Mimic(550, 'singleHandsUp',           'Right Hand Up', 'icon_active_singleHandsUp'),
+  g1Mimic(547, 'refuse',                  'Reject',        'icon_active_refuse'),
+  g1Mimic(G1_WELCOME_DANCE_ID, 'welcomeDance', 'Welcome Dance', 'icon_active_welcomeDance'),
+  { topic: RTC_TOPIC.SPORT_MOD, apiId: G1_RELEASE_API_ID, param: G1_RELEASE_PARAM, g1Key: 'releaseArm', g1Release: true,
+    name: 'Release Arm', icon: '/icons/g1/icon_active_shakeHands.svg', families: G1 },
+];
+
+/** Whether the connected G1 runs firmware ≥ 1.5.3 (from get_software_version.sh,
+ *  as the Explorer's `xC(firmwareVersion, "1.5.3")`). Set by app.ts. */
+let g1V153 = false;
+export function setG1FirmwareVersion(version: string | undefined): boolean {
+  const next = !!version && compareVersions(version, '1.5.3') >= 0;
+  const changed = next !== g1V153;
+  g1V153 = next;
+  return changed;
+}
+export function isG1V153(): boolean { return g1V153; }
+
+/** Dotted-version compare (the Explorer's `xC`): missing parts count as 0. */
+export function compareVersions(a: string, b: string): number {
+  const x = a.trim().split('.').map(Number);
+  const y = b.trim().split('.').map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const l = x[i] ?? 0, r = y[i] ?? 0;
+    if (Number.isNaN(l) || Number.isNaN(r)) return 0;
+    if (l !== r) return l > r ? 1 : -1;
+  }
+  return 0;
+}
 
 /** G1 modes (persistent postures / gaits) — published on rt/api/sport/request, api_id=7101.
  *  `g1Key` is the canonical state name the gating rules key on. */
@@ -574,7 +642,7 @@ export const ALL_MODES = GO2_MODES;
 export function actionsForFamily(family: RobotFamily = cloudApi.connectFamily): RobotAction[] {
   switch (family) {
     case 'As2': return AS2_ACTIONS;
-    case 'G1':  return G1_ACTIONS;
+    case 'G1':  return g1V153 ? G1_ACTIONS_V153 : G1_ACTIONS;
     case 'R1':  return R1_ACTIONS;
     case 'H2':  return H2_ACTIONS;
     default:    return GO2_ACTIONS;
@@ -609,6 +677,16 @@ const G1_RUN_HIDDEN_GESTURES: ReadonlyArray<string> = [
   'hug', 'makeHeartBothHands', 'bothHandsUp', 'singleHandsUp',
 ];
 
+/** Rows the Explorer greys by body variant (`mode_machine` on rt/lf/lowstate;
+ *  4 = 23-DoF, 5 = 29-DoF, 6 = 27-DoF). Copied from its OperaBar template. */
+function g1RowFitsMachine(k: string, machine: number | undefined): boolean {
+  if (machine === undefined) return true;
+  if (k === 'forwardPush') return ![1, 4, 7, 10].includes(machine);
+  if (k === 'makeHeartBothHands' || k === 'makeHeartSingleHands') return machine !== 4;
+  if (k === G1_STATE.Dance) return ![4, 6].includes(machine);
+  return true;
+}
+
 /** Decide whether a G1 action/mode item should be enabled given the
  *  current sport state. Order and conditions are deliberate — change
  *  them only after re-checking the full state-transition matrix.
@@ -619,9 +697,12 @@ export function actionEnabledForG1State(
   a: RobotAction,
   state: G1State,
   type: 'action' | 'mode',
+  machine?: number,
 ): boolean {
   const k = a.g1Key;
   if (!k) return true;
+
+  if (!g1RowFitsMachine(k, machine)) return false;
 
   // Rule: not in Damp → ZeroTorque / Preparation / SquatUp / LieUp disabled.
   if (state !== G1_STATE.Damp && G1_DAMP_TARGETS.includes(k)) return false;
@@ -643,7 +724,8 @@ export function actionEnabledForG1State(
   if (type === 'action' && !G1_LOCOMOTION_STATES.includes(state)) return false;
 
   // Rule: in Run, 4 specific gestures are hidden (treat as disabled here).
-  if (state === G1_STATE.Run && G1_RUN_HIDDEN_GESTURES.includes(k)) return false;
+  // Firmware ≥ 1.5.3 lifts it: the mimic gestures play from Run too.
+  if (!g1V153 && state === G1_STATE.Run && G1_RUN_HIDDEN_GESTURES.includes(k)) return false;
 
   return true;
 }
@@ -722,6 +804,8 @@ export class ActionBar {
   /** H2 fsm_id / fsm_mode from LF_SPORT_MOD_STATE, set via setH2State(). */
   private h2Fsm: number | undefined;
   private h2FsmMode: number | undefined;
+  /** G1 body variant (lowstate `mode_machine`), set via setG1Machine(). */
+  private g1Machine: number | undefined;
 
   // Items that appear in the shortcut bar
   private shortcuts: ShortcutRef[];
@@ -1018,7 +1102,21 @@ export class ActionBar {
     if (cloudApi.connectFamily === 'R1') return !r1RowDisabled(action, this.g1State, type);
     if (cloudApi.connectFamily === 'H2') return h2RowEnabled(action, this.h2Fsm, this.h2FsmMode);
     if (!isG1Family(cloudApi.connectFamily)) return true;
-    return actionEnabledForG1State(action, this.g1State, type);
+    return actionEnabledForG1State(action, this.g1State, type, this.g1Machine);
+  }
+
+  /** Called by the host with lowstate `mode_machine` (G1 body variant). */
+  setG1Machine(machine: number | undefined): void {
+    if (this.g1Machine === machine) return;
+    this.g1Machine = machine;
+    this.refresh();
+  }
+
+  /** Re-render the shortcut bar and, if open, the popup — after the action
+   *  list itself changed (e.g. the G1 firmware version arrived). */
+  refresh(): void {
+    this.buildShortcutItems();
+    if (this.popup) this.rebuildPopupGrid();
   }
 
   /** Called by the host (app.ts) when LF_SPORT_MOD_STATE arrives.

@@ -4,7 +4,8 @@ import { Joystick } from './components/joystick';
 import { GamepadManager } from './components/gamepad-manager';
 import { NavBar } from './components/status-bar';
 import { ActionBar, G1_STATE, g1ModeToState, r1ModeToState, go2DecodeState, go2McfSeedState,
-  GO2_MCF_SEED_STATES, G1_STATE_API_ID, R1_FSM_ERRORS, as2DecodeState, AS2_CMD, type RobotAction } from './components/action-bar';
+  GO2_MCF_SEED_STATES, G1_STATE_API_ID, R1_FSM_ERRORS, as2DecodeState, AS2_CMD, type RobotAction,
+  G1_RELEASE_PARAM, G1_WELCOME_DANCE_ID, isG1V153, setG1FirmwareVersion } from './components/action-bar';
 import { PipCamera } from './components/pip-camera';
 import { EmergencyStop, type InputSource } from './components/side-buttons';
 import { SettingsDrawer } from './components/settings-drawer';
@@ -107,6 +108,9 @@ export class App {
    *  is acked with code 0 (the app's sQ for Lock/Run/StaticWalk/Endurance). */
   private mcfSeedPending = new Map<number, string>();
   private teachingPage: TeachingPage | null = null;
+  /** G1 rt/arm/action/state: the mimic gesture playing (id 0 = none) and
+   *  whether it is holding its pose. Firmware ≥ 1.5.3 only. */
+  private g1ArmAction: { id: number; holding: boolean } = { id: 0, holding: false };
   /** 1 Hz keepalive sent while recording a teaching action (api 7110,
    *  action_name:"") — the robot stops recording if it goes silent. */
   private teachHeartbeat = 0;
@@ -610,6 +614,12 @@ export class App {
       // As2 toggle rows (side gaits, hand stand, biped stand): the Explorer
       // sends {"data":1} to enter and {"data":2} to leave when the robot is
       // already in that state.
+      // G1 firmware ≥ 1.5.3: gestures are mimic motions that may need
+      // releasing first (rt/arm/action/state) — see sendG1V153Action.
+      if (cloudApi.connectFamily === 'G1' && isG1V153() && action.topic === RTC_TOPIC.SPORT_MOD) {
+        void this.sendG1V153Action(action);
+        return;
+      }
       let param = action.param;
       if (action.as2Toggle) {
         const inState = this.actionBar?.currentQuadrupedState === action.go2State;
@@ -1276,6 +1286,9 @@ export class App {
     this.pollNetworkType();
 
     // APK init requests: firmware version, motion mode, gas sensor
+    // (the G1 gesture set follows the software version once it arrives).
+    setG1FirmwareVersion(undefined);
+    this.g1ArmAction = { id: 0, holding: false };
     this.runBashScript('get_whole_packet_version.sh');
     // H2 has no motion_switcher service (answers 7006).
     if (cloudApi.connectFamily !== 'H2') {
@@ -1518,7 +1531,13 @@ export class App {
       // G1 doesn't ship these — they're read defensively below.
       power_v?: number;
       temperature_ntc1?: number;
+      mode_machine?: number;
     };
+
+    // G1 body variant: some gestures / Dance are greyed on 23-DoF / 27-DoF.
+    if (cloudApi.connectFamily === 'G1' && typeof d.mode_machine === 'number') {
+      this.actionBar?.setG1Machine(d.mode_machine);
+    }
 
 
     if (d.motor_state) {
@@ -1966,7 +1985,12 @@ export class App {
         break;
       }
       case 'get_software_version.sh': {
-        if (typeof info === 'string') this.robotState.softwareVersion = info;
+        if (typeof info === 'string') {
+          this.robotState.softwareVersion = info;
+          // G1 ≥ 1.5.3 swaps in the mimic-motion gesture set (the Explorer
+          // reads the same script for its firmware check).
+          if (cloudApi.connectFamily === 'G1' && setG1FirmwareVersion(info)) this.actionBar?.refresh();
+        }
         break;
       }
       case 'get_rfpower.sh': {
@@ -2347,10 +2371,13 @@ export class App {
   /** rt/arm/action/state { id } — drives the teaching create/play state
    *  machine (record: -1 active / 0 saved; play: 0 idle / 99 prep / 100 run). */
   private handleArmActionState(data: unknown): void {
-    // The robot streams this ~10×/s; only forward it while the teaching page
-    // is open (record: id -1 active / 0 saved; play: 0 idle / 99 prep / 100 run).
-    if (!this.teachingPage) return;
+    // The robot streams this ~10×/s as {holding, id, name}. Two readers:
+    //  * firmware ≥ 1.5.3 gestures: id = the mimic motion playing (0 idle),
+    //    holding = it is holding its pose until released;
+    //  * the teaching page (record: id -1 active / 0 saved; play: 0 idle /
+    //    99 prep / 100 run).
     let id: number | undefined;
+    let holding = false;
     try {
       let v: any = data;
       if (typeof v === 'string') v = JSON.parse(v);
@@ -2359,8 +2386,60 @@ export class App {
         v = typeof v.data === 'string' ? JSON.parse(v.data) : v.data;
       }
       if (v && typeof v === 'object' && typeof v.id === 'number') id = v.id;
+      holding = !!(v && typeof v === 'object' && v.holding);
     } catch { return; }
-    if (id !== undefined) this.teachingPage.setActionState(id);
+    if (id === undefined) return;
+    this.g1ArmAction = { id, holding };
+    this.teachingPage?.setActionState(id);
+  }
+
+  /** G1 firmware ≥ 1.5.3 gesture flow, after the Explorer's v153 handler
+   *  (f2e): if a gesture is still playing, end it first — Run interrupts the
+   *  Welcome Dance, every other one is released (7100) — wait, then play the
+   *  tapped one unless it is the one that was playing (tapping the running
+   *  gesture just releases it). Release Arm only does the first half. Mode
+   *  rows release a held gesture before switching.
+   *
+   *  The Explorer waits a fixed second. On 1.5.6 the robot stays in FSM 550
+   *  for 1–2 s after a release, until rt/arm/action/state drops to id 0, and
+   *  a mode request sent before that (Squat, say) is dropped. So we wait at
+   *  least a second and then until the arm state is idle (at most 5 s). */
+  private async sendG1V153Action(action: RobotAction): Promise<void> {
+    const { id: running, holding } = this.g1ArmAction;
+    const isMode = action.g1MimicId === undefined && !action.g1Release;
+    const send = (a: { apiId: number; param?: string; name: string }) =>
+      this.publishRequestLogged(RTC_TOPIC.SPORT_MOD, a.apiId, a.param, {
+        label: `action ${a.name}`,
+        extra: { actionName: a.name, family: cloudApi.connectFamily, g1Key: action.g1Key ?? null },
+      });
+    const settle = async () => {
+      const t0 = performance.now();
+      await new Promise((r) => setTimeout(r, 1000));
+      while (this.g1ArmAction.id !== 0 && performance.now() - t0 < 5000) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    };
+    const endRunning = () => running === G1_WELCOME_DANCE_ID
+      ? send({ apiId: G1_STATE_API_ID, param: '{"data":801}', name: 'Run (end Welcome Dance)' })
+      : send({ apiId: 7100, param: G1_RELEASE_PARAM, name: 'Release Arm' });
+    if (isMode) {
+      if (running && holding) {
+        endRunning();
+        await settle();
+      }
+      send(action);
+      return;
+    }
+    if (action.g1Release) {
+      endRunning();
+      return;
+    }
+    if (running) {
+      endRunning();
+      await settle();
+      if (running === action.g1MimicId) return;
+    }
+    send(action);
   }
 
   /** Parse the teaching list response (api 7107). The robot returns
