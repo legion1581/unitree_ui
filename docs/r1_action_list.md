@@ -410,8 +410,8 @@ Notes that matter in practice:
 > Current firmware still ships `mimic_{actor,punch}.yaml`, all the
 > `trajs/mimic_*` CSVs and the ONNX policies — leftovers with no state to run
 > them. Same story for `SimpleMotion`; conversely `LocomotionGait` and
-> `LocomotionArmsdkGait` are new. So the material below is reference for the sim
-> (the policies load fine in mujoco), not something the robot will execute.
+> `LocomotionArmsdkGait` are new. So the material below is reference only, not
+> something the robot will execute.
 
 804 and 805 are **not single motions** — each is one policy that plays a *library
 of clips*. `SetFsmId` (7101) only **enters** the state; **which clip plays is a
