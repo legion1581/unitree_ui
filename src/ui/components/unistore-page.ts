@@ -319,7 +319,8 @@ export class UnistorePage {
     if (this.destroyed || !ev?.type) return;
     const d = ev.data ?? {};
     const appId = d.app_id ?? '';
-    const name = d.app_name || this.nameOf(appId) || appId || 'app';
+    // The agent's app_name is a placeholder ("fake_name") or the container name.
+    const name = this.nameOf(appId) || d.app_name || appId || 'app';
     const type = ev.type;
     if (type.endsWith('.progress') || (typeof d.progress === 'number' && !type.endsWith('.success') && !type.endsWith('.failed'))) {
       const b = this.busy.get(appId);
@@ -997,6 +998,15 @@ export class UnistorePage {
         return;
       } catch (e) {
         last = e;
+        // Apps on the older "sdk2-example-cmd-server" template have no
+        // GET /api/action/list (the agent reports HTTP 404). Their
+        // /api/action/start ignores the id and runs option 1 (keyboard "s"
+        // into the controller), /api/action/stop sends "o": offer one Start.
+        if (/HTTP 404/.test(describeError(e))) {
+          this.actionsByInst.set(inst, [LEGACY_START_ACTION]);
+          this.render();
+          return;
+        }
       }
     }
     if (this.actionsByInst.get(inst) === 'loading') this.actionsByInst.set(inst, describeError(last));
@@ -1012,7 +1022,9 @@ export class UnistorePage {
       const r = await this.robot.request(STORE_API.RUN, { instance_id: inst, action_id: String(a.id) }, 15000);
       if (!replyOk(r)) throw replyErr(r);
       this.clearPlaying(inst);
-      const ms = (a.duration ?? 0) * 1000 + 2000;   // + transit / handback
+      // + transit / handback; apps without an action list don't say how
+      // long they run, so chips unlock again after 30 s.
+      const ms = a.duration ? a.duration * 1000 + 2000 : 30_000;
       const timer = window.setInterval(() => {
         const p = this.playing.get(inst);
         if (!p || Date.now() >= p.until) this.clearPlaying(inst);
@@ -1086,6 +1098,9 @@ function replyOk(r: StoreRobotReply): boolean {
 function replyErr(r: StoreRobotReply): Error {
   return new Error(r.message || (r.data && typeof r.data.error === 'string' ? r.data.error : '') || `robot code ${r.code}`);
 }
+
+/** The single action of an app without an action list (see loadActions). */
+const LEGACY_START_ACTION: StoreAction = { id: 1, name: 'Start', kind: 'combined' };
 
 function actionLabel(a: StoreAction): string {
   const n = a.alias?.en || a.name || a.key || String(a.id);
