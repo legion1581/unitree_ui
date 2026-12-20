@@ -4032,3 +4032,87 @@ html[data-theme="light"] .errors-row-time-rel {
   color: #8b92a0;
 }
 
+
+/* ── UniStore Screen (embedded unistore.unitree.com portal) ── */
+.app-root.unistore-screen {
+  background: #0f1114;
+  overflow: hidden;
+}
+
+.unistore-page {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Leave room for the fixed account / theme / BT / errors icons (right 14–182px). */
+.unistore-page .page-header {
+  padding-right: 196px;
+}
+
+.unistore-tools {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+}
+
+.unistore-tool-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #2a2d35;
+  background: rgba(26, 29, 35, 0.95);
+  color: #c8ccd6;
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+
+.unistore-tool-btn:hover {
+  border-color: #6879e4;
+  color: #fff;
+}
+
+.unistore-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  padding: 6px 20px;
+  font-size: 12px;
+  color: #8e92a4;
+  border-bottom: 1px solid #1a1d23;
+  flex-shrink: 0;
+}
+
+.unistore-req b.ok { color: #4ade80; font-weight: 600; }
+.unistore-req b.bad { color: #f87171; font-weight: 600; }
+
+.unistore-status { margin-left: auto; }
+.unistore-status[data-kind="pending"] { color: #6879e4; }
+.unistore-status[data-kind="warn"] { color: #fbbf24; }
+
+.unistore-body {
+  flex: 1;
+  min-height: 0;
+  background: #fff; /* the portal is a light page; avoid a dark flash while it loads */
+}
+
+.unistore-frame {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+
+html[data-theme="light"] .app-root.unistore-screen { background: #f4f6fa; }
+html[data-theme="light"] .unistore-tool-btn {
+  background: #ffffff;
+  border-color: #c4cbd6;
+  color: #3a4150;
+}
+html[data-theme="light"] .unistore-tool-btn:hover { color: #1d2230; border-color: #6879e4; }
+html[data-theme="light"] .unistore-strip { color: #5d6474; border-bottom-color: #dde2ea; }

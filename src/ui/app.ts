@@ -34,11 +34,12 @@ import { ErrorStore } from '../protocol/error-store';
 import { ErrorsBadge } from './components/errors-badge';
 import { ErrorToastHost } from './components/error-toast';
 import { ErrorsPage } from './components/errors-page';
+import { UnistorePage } from './components/unistore-page';
 import { AudioRecorder, convertFileToWav } from './audio-recorder';
 import type { WebRTCConnection } from '../connection/webrtc';
 import type { Scene3D } from './scene/scene';
 
-type Screen = 'landing' | 'connection' | 'hub' | 'control' | 'status' | 'services' | 'settings' | 'app-settings' | 'mapping' | 'account' | 'bt' | 'errors' | 'teaching';
+type Screen = 'landing' | 'connection' | 'hub' | 'control' | 'status' | 'services' | 'settings' | 'app-settings' | 'mapping' | 'account' | 'bt' | 'errors' | 'teaching' | 'unistore';
 
 /** Translate raw connector errors into user-facing messages. The G1
  *  RockChip accepts a single WebRTC client at a time — 429 on con_ing
@@ -159,6 +160,7 @@ export class App {
   private errorToastHost: ErrorToastHost | null = null;
   private errorsBadgeFloating: ErrorsBadge | null = null;
   private errorsPage: ErrorsPage | null = null;
+  private unistorePage: UnistorePage | null = null;
 
   // Bluetooth status (persistent across screens)
   private btStatusIcon: BtStatusIcon | null = null;
@@ -507,6 +509,18 @@ export class App {
       btnRow.appendChild(teachBtn);
     }
 
+    // UniStore — G1 only. Unitree's shared app platform (needs G1 OTA ≥ 1.5.6
+    // and Explorer ≥ 2.3.0 per the portal's own notice). Phase 1 embeds the
+    // web portal; see unistore-page.ts.
+    if (cloudApi.connectFamily === 'G1') {
+      const storeBtn = document.createElement('button');
+      storeBtn.className = `hub-btn ${needsWebRTC ? 'hub-btn-disabled' : 'hub-btn-secondary'}`;
+      storeBtn.innerHTML = `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l1.5-5h15L21 9"/><path d="M3 9h18v2a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0V9z"/><path d="M5 13.5V20h14v-6.5"/><path d="M10 20v-4h4v4"/></svg><span>UniStore</span>`;
+      if (!needsWebRTC) storeBtn.addEventListener('click', () => this.showUnistoreScreen());
+      else storeBtn.disabled = true;
+      btnRow.appendChild(storeBtn);
+    }
+
     // Account Manager lives on the landing page now — no need to surface it
     // again on the hub. Going back to landing (via Disconnect) and clicking
     // Account Manager covers the same flow.
@@ -822,6 +836,23 @@ export class App {
     this.errorsPage = new ErrorsPage(this.root, this.errorStore, () => this.goToHub());
   }
 
+  private showUnistoreScreen(): void {
+    this.currentScreen = 'unistore';
+    this.root.innerHTML = '';
+    this.root.className = 'app-root unistore-screen';
+    this.btStatusIcon?.setVisible(true); this.themeToggle?.setVisible(true);
+    this.accountStatusIcon?.setVisible(true);
+    this.errorsBadgeFloating?.setVisible(true);
+
+    this.unistorePage?.destroy();
+    this.unistorePage = new UnistorePage(this.root, () => this.goToHub(), {
+      // G1 reports its OTA version via get_software_version.sh (the
+      // whole-package script answers on the quadrupeds only).
+      firmware: this.robotState.softwareVersion || null,
+    });
+    if (!this.robotState.softwareVersion) this.runBashScript('get_software_version.sh');
+  }
+
   private showMappingScreen(): void {
     this.currentScreen = 'mapping';
     this.root.innerHTML = '';
@@ -934,6 +965,8 @@ export class App {
     this.servicesPage = null;
     this.settingsPage = null;
     this.errorsPage = null;
+    this.unistorePage?.destroy();
+    this.unistorePage = null;
     this.mappingPage?.destroy();
     this.mappingPage = null;
     this.accountPage?.destroy();
@@ -1987,6 +2020,7 @@ export class App {
       case 'get_software_version.sh': {
         if (typeof info === 'string') {
           this.robotState.softwareVersion = info;
+          this.unistorePage?.setFirmware(info);
           // G1 ≥ 1.5.3 swaps in the mimic-motion gesture set (the Explorer
           // reads the same script for its firmware check).
           if (cloudApi.connectFamily === 'G1' && setG1FirmwareVersion(info)) this.actionBar?.refresh();
@@ -3005,6 +3039,8 @@ export class App {
     this.servicesPage = null;
     this.settingsPage = null;
     this.errorsPage = null;
+    this.unistorePage?.destroy();
+    this.unistorePage = null;
     this.errorStore.clear();
     this.mappingPage?.destroy();
     this.mappingPage = null;
