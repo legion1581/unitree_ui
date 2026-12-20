@@ -60,6 +60,10 @@ export const RTC_TOPIC = {
   // response JSON carries { robot_type: "<number>" }. G1-only service.
   ROBOT_TYPE: 'rt/api/robot_type_service/request',
   G1_ARM_ACTION_STATE: 'rt/arm/action/state',
+  // UniStore (G1 ≥ 1.5.6 unistore module, Explorer 2.3.0 DogApiId STORE_*):
+  // request/response service + CloudEvents install/run status feed.
+  ACTION_STORE: 'rt/api/action_store/request',
+  ACTION_STORE_EVENT: 'rt/event/action_store',
   G1_DEX3_LEFT_STATE: 'rt/lf/dex3/left/state',
   G1_DEX3_RIGHT_STATE: 'rt/lf/dex3/right/state',
   BMS_STATE: 'rt/lf/bmsstate',

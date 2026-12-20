@@ -297,6 +297,60 @@ export interface ChangelogEntry {
   publishTime: string;
 }
 
+/** UniStore list: 'my' = App Store (menu 6), 'test' = developer apps (menu 7). */
+export type StoreListKind = 'my' | 'test';
+
+/** One body variant an app supports (com.unitree.data.ModelsBean). */
+export interface StoreModel {
+  series?: string;
+  model?: string;
+  freeDegree?: string;
+}
+
+/** com.unitree.data.ListAppShopBean — cloud fields (camelCase) plus the
+ *  robot-side install fields (snake_case) the action_store service returns. */
+export interface StoreApp {
+  id: string;
+  name?: string;
+  abbreviation?: string;
+  author?: string;
+  category?: string[];
+  cover?: string;
+  description?: string;
+  icon_url?: string;
+  preview?: string[];
+  version?: string;
+  versionId?: number;
+  versionAppPackageSize?: number;
+  versionDescription?: string;
+  publishTime?: string;
+  freeDegrees?: string[];
+  models?: StoreModel[];
+  seriesModelFreeDegrees?: StoreModel[];
+  deployRecordId?: number;
+  deployRecordSn?: string;
+  // robot side (action_store 1001)
+  instance_id?: string;
+  install_status?: string;
+  install_time?: string;
+  running_status?: string;
+}
+
+/** com.unitree.baselibrary.data.net.PageResp */
+export interface StorePage<T> {
+  count?: number;
+  items?: T[];
+  maxPage?: number;
+  page?: number;
+  perPage?: number;
+  time?: string;
+}
+
+/** Which Unitree backend a request targets. Default = the robot API
+ *  (global-robot-api / robot-api); 'unistore' = unistore-api.unitree.com. */
+type CloudService = 'unistore';
+const UNISTORE_APP_VERSION = '2.3.0';
+
 interface ApiResponse<T = unknown> {
   code: number;
   data?: T;
@@ -480,7 +534,7 @@ export class UnitreeCloudAPI {
 
   // ─── HTTP helpers ────────────────────────────────────────────────
 
-  private async request<T>(method: string, path: string, params?: Record<string, string>, platform: Platform = 'Android', familyOverride?: RobotFamily): Promise<ApiResponse<T>> {
+  private async request<T>(method: string, path: string, params?: Record<string, string>, platform: Platform = 'Android', familyOverride?: RobotFamily, service?: CloudService): Promise<ApiResponse<T>> {
     const url = method === 'GET' && params
       ? `${API_BASE}/${path}?${new URLSearchParams(params)}`
       : `${API_BASE}/${path}`;
@@ -503,7 +557,17 @@ export class UnitreeCloudAPI {
     try {
       resp = await fetch(url, {
         method,
-        headers: buildHeaders(this.token, platform, family, this._region),
+        headers: service === 'unistore'
+          ? {
+              ...buildHeaders(this.token, platform, family, this._region),
+              // Explorer 2.3.0 StoreFlowApi: same signed headers, but the
+              // store wants the 2.3.0 app version (UniStore needs Explorer
+              // ≥ 2.3.0) and the lowercase `region` header the app adds.
+              'X-Unitree-Host': 'unistore',
+              'AppVersion': UNISTORE_APP_VERSION,
+              'region': this._region === 'cn' ? 'cn' : 'global',
+            }
+          : buildHeaders(this.token, platform, family, this._region),
         body: method === 'POST' && params ? new URLSearchParams(params) : undefined,
         signal: AbortSignal.timeout(15000),
       });
@@ -588,7 +652,7 @@ export class UnitreeCloudAPI {
     // Auto-refresh on token expiry
     if (result.code === 1001 && this.refreshToken) {
       const refreshed = await this.doRefreshToken();
-      if (refreshed) return this.request(method, path, params, platform);
+      if (refreshed) return this.request(method, path, params, platform, familyOverride, service);
     }
 
     return result;
@@ -1016,6 +1080,52 @@ export class UnitreeCloudAPI {
 
   async rawRequest(method: string, path: string, params?: Record<string, string>, platform: Platform = 'Android'): Promise<ApiResponse> {
     return await this.request(method, path, params, platform);
+  }
+
+  // ─── UniStore (Explorer 2.3.0 StoreFlowApi) ──────────────────────
+  // unistore-api.unitree.com/app/user/action/* — same signed headers as
+  // the robot API (AppName B2 / Explorer account), routed by the proxy via
+  // X-Unitree-Host. List type mirrors the app's Function-menu tiles:
+  //   6 = App Store (relate/list), 7 = developer test apps (test/list).
+  // `type` is also passed to the download-token call.
+
+  private async storeCall<T>(method: 'GET' | 'POST', path: string, params: Record<string, string>): Promise<T> {
+    const resp = await this.request<T>(method, `app/user/action/${path}`, params, 'Android', 'G1', 'unistore');
+    if (resp.code !== 100) throw new UnitreeCloudError(resp.code, resp.errorMsg || `UniStore error ${resp.code}`);
+    return resp.data as T;
+  }
+
+  /** Apps linked to this account for this robot (menu 6) or the
+   *  developer's apps in testing (menu 7). */
+  async storeList(kind: StoreListKind, sn: string, page = 1, perPage = 20): Promise<StorePage<StoreApp>> {
+    const path = kind === 'test' ? 'test/list' : 'relate/list';
+    return this.storeCall<StorePage<StoreApp>>('GET', path, { sn, page: String(page), perPage: String(perPage) });
+  }
+
+  async storeActionInfo(actionId: string, actionVersionId: string | number): Promise<StoreApp> {
+    return this.storeCall<StoreApp>('GET', 'info', { actionId, actionVersionId: String(actionVersionId) });
+  }
+
+  /** One-shot token the robot uses to fetch the package (action_store 1002/1008). */
+  async storeDownloadToken(actionId: string, actionVersionId: string | number, sn: string, kind: StoreListKind): Promise<string> {
+    return this.storeCall<string>('GET', 'token', {
+      actionId, actionVersionId: String(actionVersionId), sn, type: kind === 'test' ? '7' : '6',
+    });
+  }
+
+  /** "Quick deploy" records the website queued for this SN. */
+  async storeDeployList(sn: string): Promise<StorePage<StoreApp>> {
+    return this.storeCall<StorePage<StoreApp>>('POST', 'getDeployList', { sn });
+  }
+
+  /** Accept (1) or reject (-1) a quick-deploy record. */
+  async storeOperDeploy(operType: 1 | -1, deployRecordId: number): Promise<void> {
+    await this.storeCall<unknown>('POST', 'operDeploy', { operType: String(operType), deployRecordId: String(deployRecordId) });
+  }
+
+  /** Report a deploy record as downloaded (1) once the robot installed it. */
+  async storeDeployIsDownload(downloadStatus: number, deployRecordId: number): Promise<void> {
+    await this.storeCall<unknown>('POST', 'deployIsDownload', { downloadStatus: String(downloadStatus), deployRecordId: String(deployRecordId) });
   }
 }
 

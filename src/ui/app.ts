@@ -34,7 +34,7 @@ import { ErrorStore } from '../protocol/error-store';
 import { ErrorsBadge } from './components/errors-badge';
 import { ErrorToastHost } from './components/error-toast';
 import { ErrorsPage } from './components/errors-page';
-import { UnistorePage } from './components/unistore-page';
+import { UnistorePage, type StoreRobotEvent, type StoreRobotReply } from './components/unistore-page';
 import { AudioRecorder, convertFileToWav } from './audio-recorder';
 import type { WebRTCConnection } from '../connection/webrtc';
 import type { Scene3D } from './scene/scene';
@@ -161,6 +161,15 @@ export class App {
   private errorsBadgeFloating: ErrorsBadge | null = null;
   private errorsPage: ErrorsPage | null = null;
   private unistorePage: UnistorePage | null = null;
+  // action_store (UniStore) requests awaiting a response, by request id.
+  private storePending = new Map<number, {
+    resolve: (r: StoreRobotReply) => void;
+    reject: (e: Error) => void;
+    timer: number;
+  }>();
+  // Last G1 lowstate mode_machine (4 = 23-DOF, 5/6 = 29-DOF) for the
+  // UniStore body-compatibility check.
+  private g1ModeMachine: number | null = null;
 
   // Bluetooth status (persistent across screens)
   private btStatusIcon: BtStatusIcon | null = null;
@@ -844,13 +853,68 @@ export class App {
     this.accountStatusIcon?.setVisible(true);
     this.errorsBadgeFloating?.setVisible(true);
 
-    this.unistorePage?.destroy();
-    this.unistorePage = new UnistorePage(this.root, () => this.goToHub(), {
+    this.closeUnistore();
+    this.dataHandler?.subscribe(RTC_TOPIC.ACTION_STORE_EVENT);
+    this.unistorePage = new UnistorePage(this.root, {
+      request: (apiId, param, timeoutMs) => this.storeRequest(apiId, param, timeoutMs),
+      serialNumber: () => this.connectionConfig?.serialNumber || '',
+      modeMachine: () => this.g1ModeMachine,
+    }, () => this.goToHub(), {
       // G1 reports its OTA version via get_software_version.sh (the
       // whole-package script answers on the quadrupeds only).
       firmware: this.robotState.softwareVersion || null,
     });
     if (!this.robotState.softwareVersion) this.runBashScript('get_software_version.sh');
+  }
+
+  /** Tear down the UniStore page: stop the event feed and fail any
+   *  action_store request still waiting for an answer. */
+  private closeUnistore(): void {
+    if (this.unistorePage) this.dataHandler?.unsubscribe(RTC_TOPIC.ACTION_STORE_EVENT);
+    this.unistorePage?.destroy();
+    this.unistorePage = null;
+    for (const [id, p] of this.storePending) {
+      window.clearTimeout(p.timer);
+      p.reject(new Error('closed'));
+      this.storePending.delete(id);
+    }
+  }
+
+  /** Send an action_store request (Explorer 2.3.0 SendReqToGo2Event with a
+   *  DogApiId.STORE_* id) and resolve with the RobotAppResult JSON from the
+   *  response's data string. */
+  private storeRequest(apiId: number, param: Record<string, unknown>, timeoutMs = 15000): Promise<StoreRobotReply> {
+    return new Promise((resolve, reject) => {
+      const id = this.publishRequestLogged(RTC_TOPIC.ACTION_STORE, apiId, JSON.stringify(param), {
+        label: `action_store ${apiId}`,
+      });
+      if (id === undefined) { reject(new Error('not connected')); return; }
+      const timer = window.setTimeout(() => {
+        this.storePending.delete(id);
+        reject(new Error(`no answer from the robot's action_store service (api ${apiId})`));
+      }, timeoutMs);
+      this.storePending.set(id, { resolve, reject, timer });
+    });
+  }
+
+  private handleStoreResponse(data: unknown): void {
+    const d = data as { header?: { identity?: { id?: number }; status?: { code?: number } }; data?: unknown };
+    const id = d?.header?.identity?.id;
+    if (id === undefined) return;
+    const p = this.storePending.get(id);
+    if (!p) return;
+    this.storePending.delete(id);
+    window.clearTimeout(p.timer);
+    const code = d.header?.status?.code ?? 0;
+    if (code !== 0) {
+      // e.g. -1 {"error":"connect: Connection refused …"} when the store
+      // runtime (Docker agent) isn't up behind the native bridge.
+      const body = parseStorePayload(d.data) as { error?: unknown; message?: unknown };
+      const why = typeof body.error === 'string' ? body.error : typeof body.message === 'string' ? body.message : '';
+      p.reject(new Error(why ? `${why.split(' [')[0]} (code ${code})` : `action_store error code ${code}`));
+      return;
+    }
+    p.resolve(parseStorePayload(d.data) as StoreRobotReply);
   }
 
   private showMappingScreen(): void {
@@ -965,8 +1029,7 @@ export class App {
     this.servicesPage = null;
     this.settingsPage = null;
     this.errorsPage = null;
-    this.unistorePage?.destroy();
-    this.unistorePage = null;
+    this.closeUnistore();
     this.mappingPage?.destroy();
     this.mappingPage = null;
     this.accountPage?.destroy();
@@ -1474,6 +1537,7 @@ export class App {
       if (msg.topic === 'rt/api/robot_state/response') { this.handleRobotStateResponse(msg.data); return; }
       if (msg.topic === 'rt/api/robot_type_service/response') { this.handleRobotTypeResponse(msg.data); return; }
       if (msg.topic === 'rt/api/arm/response') { this.handleArmResponse(msg.data); return; }
+      if (msg.topic === 'rt/api/action_store/response') { this.handleStoreResponse(msg.data); return; }
       // sport/loco responses are otherwise only logged (logResponse above),
       // but mcf needs the success ack to seed go2McfLast (the app's sQ).
       if (
@@ -1485,6 +1549,9 @@ export class App {
     if (!msg.topic || !msg.data) return;
 
     switch (msg.topic) {
+      case RTC_TOPIC.ACTION_STORE_EVENT:
+        this.unistorePage?.onRobotEvent(parseStorePayload(msg.data) as StoreRobotEvent);
+        break;
       case RTC_TOPIC.AUDIOHUB_PLAY_STATE:
         this.handleAudioPlayState(msg.data);
         break;
@@ -1569,6 +1636,7 @@ export class App {
 
     // G1 body variant: some gestures / Dance are greyed on 23-DoF / 27-DoF.
     if (cloudApi.connectFamily === 'G1' && typeof d.mode_machine === 'number') {
+      this.g1ModeMachine = d.mode_machine;
       this.actionBar?.setG1Machine(d.mode_machine);
     }
 
@@ -3039,8 +3107,7 @@ export class App {
     this.servicesPage = null;
     this.settingsPage = null;
     this.errorsPage = null;
-    this.unistorePage?.destroy();
-    this.unistorePage = null;
+    this.closeUnistore();
     this.errorStore.clear();
     this.mappingPage?.destroy();
     this.mappingPage = null;
@@ -3072,4 +3139,23 @@ export class App {
     this.connectionConfig = null;
     this.showLandingScreen();
   }
+}
+
+/** action_store replies and rt/event/action_store messages carry JSON, either
+ *  as a string, as a std_msgs-style { data: "<json>" } wrapper, or already
+ *  parsed. Normalise to an object. */
+function parseStorePayload(raw: unknown): unknown {
+  let v: unknown = raw;
+  for (let i = 0; i < 3; i++) {
+    if (typeof v === 'string') {
+      try { v = JSON.parse(v); } catch { return {}; }
+      continue;
+    }
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      const o = v as Record<string, unknown>;
+      if (Object.keys(o).length === 1 && typeof o.data === 'string') { v = o.data; continue; }
+    }
+    break;
+  }
+  return v ?? {};
 }

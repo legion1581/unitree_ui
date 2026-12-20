@@ -281,10 +281,17 @@ export function robotProxyPlugin(): Plugin {
             // the global endpoint. The header is consumed by the proxy and
             // stripped before forwarding upstream.
             const region = (headers['x-unitree-region'] || '').toLowerCase();
-            const hostname = region === 'cn'
-              ? 'robot-api.unitree.com'
-              : 'global-robot-api.unitree.com';
+            // Service selector: `X-Unitree-Host: unistore` routes to the
+            // UniStore API (Explorer 2.3.0 StoreFlowApi). Fixed allowlist, so
+            // the proxy can't be pointed at an arbitrary host.
+            const service = (headers['x-unitree-host'] || '').toLowerCase();
+            const hostname = service === 'unistore'
+              ? 'unistore-api.unitree.com'
+              : region === 'cn'
+                ? 'robot-api.unitree.com'
+                : 'global-robot-api.unitree.com';
             delete headers['x-unitree-region'];
+            delete headers['x-unitree-host'];
 
             // Set User-Agent to match Android app (EdgeOne WAF blocks Node defaults)
             headers['user-agent'] = 'okhttp/4.11.0';

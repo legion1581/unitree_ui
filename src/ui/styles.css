@@ -4033,7 +4033,7 @@ html[data-theme="light"] .errors-row-time-rel {
 }
 
 
-/* ── UniStore Screen (embedded unistore.unitree.com portal) ── */
+/* ── UniStore Screen (native store + website tab) ── */
 .app-root.unistore-screen {
   background: #0f1114;
   overflow: hidden;
@@ -4070,49 +4070,277 @@ html[data-theme="light"] .errors-row-time-rel {
   cursor: pointer;
   transition: border-color 0.15s, color 0.15s;
 }
-
-.unistore-tool-btn:hover {
-  border-color: #6879e4;
-  color: #fff;
-}
+.unistore-tool-btn:hover { border-color: #6879e4; color: #fff; }
 
 .unistore-strip {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 16px;
+  gap: 6px 18px;
   padding: 6px 20px;
   font-size: 12px;
   color: #8e92a4;
   border-bottom: 1px solid #1a1d23;
   flex-shrink: 0;
 }
+.unistore-req b.ok, .unistore-strip [data-kind="ok"] { color: #4ade80; }
+.unistore-req b.bad, .unistore-strip [data-kind="bad"] { color: #f87171; }
+.unistore-req b { font-weight: 600; }
+.unistore-sn input {
+  width: 170px;
+  margin-left: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid #2a2d35;
+  background: #15171c;
+  color: #e6e8ee;
+  font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+}
 
-.unistore-req b.ok { color: #4ade80; font-weight: 600; }
-.unistore-req b.bad { color: #f87171; font-weight: 600; }
-
-.unistore-status { margin-left: auto; }
-.unistore-status[data-kind="pending"] { color: #6879e4; }
-.unistore-status[data-kind="warn"] { color: #fbbf24; }
+.unistore-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 20px 0;
+  border-bottom: 1px solid #1a1d23;
+  flex-shrink: 0;
+}
+.unistore-tab {
+  padding: 8px 16px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: #8e92a4;
+  font-size: 14px;
+  cursor: pointer;
+}
+.unistore-tab:hover { color: #e6e8ee; }
+.unistore-tab.active { color: #fff; border-bottom-color: #6879e4; }
 
 .unistore-body {
   flex: 1;
   min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.unistore-list { flex: 1; min-height: 0; }
+
+.unistore-msg {
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  background: rgba(104, 121, 228, 0.1);
+  color: #aab4f0;
+}
+.unistore-msg[data-kind="error"] { background: rgba(248, 113, 113, 0.1); color: #f87171; }
+.unistore-msg[data-kind="ok"] { background: rgba(74, 222, 128, 0.1); color: #4ade80; }
+
+.unistore-deploy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  background: rgba(251, 191, 36, 0.08);
+  color: #fbd38d;
+  font-size: 13px;
+}
+.unistore-deploy .txt { flex: 1; }
+
+.unistore-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  gap: 12px;
+}
+
+.unistore-card {
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid #22252d;
+  background: #16181d;
+}
+.unistore-icon {
+  width: 64px;
+  height: 64px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  object-fit: cover;
+  background: #22252d;
+}
+.unistore-icon.placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26px;
+  font-weight: 600;
+  color: #6879e4;
+  background: rgba(104, 121, 228, 0.12);
+}
+.unistore-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.unistore-name { font-size: 15px; font-weight: 600; color: #fff; overflow-wrap: anywhere; }
+.unistore-meta { font-size: 12px; color: #8e92a4; }
+.unistore-desc {
+  font-size: 12px;
+  color: #b4b8c4;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+}
+.unistore-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.unistore-badge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: #22252d;
+  color: #8e92a4;
+}
+.unistore-badge.ok { background: rgba(74, 222, 128, 0.12); color: #4ade80; }
+.unistore-badge.warn { background: rgba(251, 191, 36, 0.12); color: #fbbf24; }
+.unistore-badge.bad { background: rgba(248, 113, 113, 0.12); color: #f87171; }
+
+.unistore-progress {
+  position: relative;
+  height: 18px;
+  margin-top: 4px;
+  border-radius: 9px;
+  background: #22252d;
+  overflow: hidden;
+  font-size: 11px;
+}
+.unistore-progress .bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  background: rgba(104, 121, 228, 0.55);
+  transition: width 0.3s;
+}
+.unistore-progress .bar.indeterminate {
+  width: 35%;
+  animation: unistore-indet 1.2s ease-in-out infinite;
+}
+@keyframes unistore-indet {
+  0% { left: -35%; }
+  100% { left: 100%; }
+}
+.unistore-progress span {
+  position: relative;
+  display: block;
+  line-height: 18px;
+  padding-left: 8px;
+  color: #e6e8ee;
+}
+
+.unistore-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.unistore-btn {
+  min-width: 92px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #2a2d35;
+  background: #1d2027;
+  color: #c8ccd6;
+  font-size: 13px;
+  cursor: pointer;
+}
+.unistore-btn:hover:not(:disabled) { border-color: #6879e4; color: #fff; }
+.unistore-btn.primary { background: #4a5ccf; border-color: #4a5ccf; color: #fff; }
+.unistore-btn.primary:hover:not(:disabled) { background: #5b6ce0; }
+.unistore-btn.danger { color: #f87171; }
+.unistore-btn:disabled { opacity: 0.45; cursor: default; }
+
+.unistore-empty {
+  grid-column: 1 / -1;
+  padding: 40px 20px;
+  text-align: center;
+  color: #8e92a4;
+}
+.unistore-empty .t { font-size: 16px; color: #c8ccd6; margin-bottom: 6px; }
+.unistore-empty .d { font-size: 13px; }
+
+.unistore-web {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.unistore-web-note {
+  padding: 6px 20px;
+  font-size: 12px;
+  color: #8e92a4;
+  border-bottom: 1px solid #1a1d23;
+}
+.unistore-frame {
+  flex: 1;
+  width: 100%;
+  border: 0;
+  display: block;
   background: #fff; /* the portal is a light page; avoid a dark flash while it loads */
 }
 
-.unistore-frame {
-  width: 100%;
-  height: 100%;
-  border: 0;
-  display: block;
+.unistore-svc {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
 }
+.unistore-svc:hover { border-color: #2a2d35; }
+.unistore-strip .unistore-svc[data-kind="warn"] { color: #fbbf24; }
+
+.unistore-svc-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px 32px;
+  padding: 12px 20px;
+  border-bottom: 1px solid #1a1d23;
+  background: #13151a;
+  flex-shrink: 0;
+}
+.unistore-svc-grid {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 4px 16px;
+  font-size: 12px;
+}
+.unistore-svc-grid .k { color: #8e92a4; }
+.unistore-svc-grid .v { color: #e6e8ee; }
+.unistore-svc-grid .v.ok { color: #4ade80; }
+.unistore-svc-grid .v.bad { color: #f87171; }
+.unistore-svc-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.unistore-svc-banner { border-color: rgba(104, 121, 228, 0.45); background: rgba(104, 121, 228, 0.08); color: #c3cbf5; }
 
 html[data-theme="light"] .app-root.unistore-screen { background: #f4f6fa; }
-html[data-theme="light"] .unistore-tool-btn {
-  background: #ffffff;
-  border-color: #c4cbd6;
-  color: #3a4150;
-}
-html[data-theme="light"] .unistore-tool-btn:hover { color: #1d2230; border-color: #6879e4; }
-html[data-theme="light"] .unistore-strip { color: #5d6474; border-bottom-color: #dde2ea; }
+html[data-theme="light"] .unistore-tool-btn,
+html[data-theme="light"] .unistore-btn { background: #ffffff; border-color: #c4cbd6; color: #3a4150; }
+html[data-theme="light"] .unistore-btn.primary { background: #4a5ccf; border-color: #4a5ccf; color: #fff; }
+html[data-theme="light"] .unistore-btn.danger { color: #d64545; }
+html[data-theme="light"] .unistore-strip,
+html[data-theme="light"] .unistore-tabs,
+html[data-theme="light"] .unistore-web-note { color: #5d6474; border-bottom-color: #dde2ea; }
+html[data-theme="light"] .unistore-sn input { background: #fff; border-color: #c4cbd6; color: #1d2230; }
+html[data-theme="light"] .unistore-tab.active { color: #1d2230; }
+html[data-theme="light"] .unistore-card { background: #ffffff; border-color: #dde2ea; }
+html[data-theme="light"] .unistore-name { color: #1d2230; }
+html[data-theme="light"] .unistore-desc { color: #4a5160; }
+html[data-theme="light"] .unistore-icon,
+html[data-theme="light"] .unistore-badge,
+html[data-theme="light"] .unistore-progress { background: #eef1f6; }
+html[data-theme="light"] .unistore-progress span { color: #1d2230; }
+html[data-theme="light"] .unistore-deploy { color: #8a5a00; }
+html[data-theme="light"] .unistore-svc-panel { background: #f8f9fc; border-bottom-color: #dde2ea; }
+html[data-theme="light"] .unistore-svc-grid .v { color: #1d2230; }
+html[data-theme="light"] .unistore-svc-banner { color: #3a4a9a; }
