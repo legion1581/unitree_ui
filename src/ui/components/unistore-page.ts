@@ -51,6 +51,9 @@ export const STORE_API = {
   STOP_ACTION: 1006,
   STOP_APP: 1007,
   UPGRADE: 1008,
+  /** Agent event log (GET /api/v1/query/events, newest first). Not used by
+   *  Explorer 2.3.0; from action_store_server's ApiId enum. */
+  QUERY_EVENTS: 1009,
   MANAGER_GET_EVENTS: 1011,
   MANAGER_UNINSTALL_ALL: 1012,
   MANAGER_GET_STATUS: 1013,
@@ -465,13 +468,20 @@ export class UnistorePage {
       if (!replyOk(r)) throw replyErr(r);
       this.showMsg(`Store runtime: ${label} started — this can take several minutes.`, 'info');
       const t0 = Date.now();
+      let settledAt: number | null = null;
       // Follow 1013 until the launcher settles (or 15 min).
       while (!this.destroyed && Date.now() - t0 < 15 * 60_000) {
         await sleep(4000);
         await this.loadServiceStatus();
         const st = this.svc?.runtime_state ?? '';
-        // installing / restarting / uninstalling / … → keep waiting ("running" is settled)
-        if (st && !TRANSITIONAL_RUNTIME.test(st)) break;
+        // installing / restarting / uninstalling / … → keep waiting ("running" is settled).
+        // Right after (re)start the agent's health check is still warming up
+        // (healthy=false for ~10-30 s): give it up to 90 s more to turn healthy.
+        if (st && !TRANSITIONAL_RUNTIME.test(st)) {
+          if (st !== 'running' || this.svc?.healthy !== false) break;
+          settledAt ??= Date.now();
+          if (Date.now() - settledAt > 90_000) break;
+        }
       }
       this.showMsg(`Store runtime: ${this.svc?.runtime_state ?? this.svcError ?? 'unknown'}.`, this.svc?.healthy ? 'ok' : 'info');
       void this.loadAll();
@@ -579,7 +589,7 @@ export class UnistorePage {
       const label = opts.upgrade ? 'Updating' : 'Installing';
       this.setBusy(row.id, label);
       const want = String(app.versionId);
-      void this.followRobot(row.id, label, () => {
+      void this.followRobot(row.id, label, commandId(r), () => {
         const l = this.localList.find(a => String(a.id) === row.id);
         return !!l && String(l.versionId ?? '') === want && /installed/i.test(String(l.install_status ?? 'installed'));
       }, `${app.name ?? app.id} installed.`, () => {
@@ -597,12 +607,15 @@ export class UnistorePage {
   }
 
   /** Poll the robot's installed list (1001) every 5 s while `id` is still
-   *  busy with `label`, until `done()` holds (or 10 min). Covers a lost
+   *  busy with `label`, until `done()` holds. Covers a lost
    *  rt/event/action_store event; a real event that arrives first clears the
-   *  busy state and ends the loop. */
-  private async followRobot(id: string, label: string, done: () => boolean, okMsg: string, onDone?: () => void): Promise<void> {
+   *  busy state and ends the loop. The agent's event log (1009) is checked
+   *  too, so a command the robot rejects (e.g. "cannot uninstall while
+   *  running") ends with its error instead of spinning until the timeout. */
+  private async followRobot(id: string, label: string, cmdId: string | null, done: () => boolean,
+                            okMsg: string, onDone?: () => void, maxMs = 10 * 60_000): Promise<void> {
     const t0 = Date.now();
-    while (!this.destroyed && this.busy.get(id)?.label === label && Date.now() - t0 < 10 * 60_000) {
+    while (!this.destroyed && this.busy.get(id)?.label === label) {
       await sleep(5000);
       if (this.busy.get(id)?.label !== label) return;
       try { await this.loadRobot(); } catch { continue; }
@@ -613,7 +626,40 @@ export class UnistorePage {
         this.render();
         return;
       }
+      const failed = await this.commandFailure(cmdId, id, t0);
+      const timedOut = Date.now() - t0 > maxMs;
+      if (failed || timedOut) {
+        if (this.busy.get(id)?.label !== label) return;
+        this.busy.delete(id);
+        this.showMsg(`${this.nameOf(id)}: ${failed ?? `no result from the robot after ${Math.round(maxMs / 60000)} min`}`, 'error');
+        this.render();
+        return;
+      }
     }
+  }
+
+  /** The error of a failed agent command, from the event log (1009): the
+   *  event with this command_id, or failing that a "*.failed" event for the
+   *  app since `since`. null if none (or the log can't be read). */
+  private async commandFailure(cmdId: string | null, appId: string, since: number): Promise<string | null> {
+    let events: StoreRobotEvent[];
+    try {
+      const r = await this.robot.request(STORE_API.QUERY_EVENTS, {}, 10000);
+      if (!replyOk(r)) return null;
+      const d = r.data as { events?: StoreRobotEvent[] } | undefined;
+      events = Array.isArray(d?.events) ? d!.events : [];
+    } catch {
+      return null;
+    }
+    const ev = events.find((e) => {
+      if (!e.type?.endsWith('.failed')) return false;
+      if (cmdId) return e.command_id === cmdId;
+      return String(e.data?.app_id ?? '') === appId && Date.parse(e.time ?? '') >= since - 2000;
+    });
+    if (!ev) return null;
+    const err = ev.data?.error;
+    const why = [err?.message, typeof err?.details === 'string' ? err.details : ''].filter(Boolean).join(': ');
+    return why || ev.data?.message || ev.type || 'failed';
   }
 
   private async startStop(row: Row, start: boolean): Promise<void> {
@@ -645,11 +691,22 @@ export class UnistorePage {
       if (isRunning(local)) {
         const s = await this.robot.request(STORE_API.STOP_APP, { token: '', instance_id: local.instance_id }, 30000);
         if (!replyOk(s)) throw replyErr(s);
+        // Stop is asynchronous ("accepted"); the agent refuses to uninstall
+        // a running app, so wait until the installed list shows it stopped.
+        const t0 = Date.now();
+        for (;;) {
+          await sleep(2000);
+          await this.loadRobot().catch(() => undefined);
+          const l = this.localList.find(a => a.instance_id === local.instance_id);
+          if (!l || !isRunning(l)) break;
+          if (Date.now() - t0 > 60_000) throw new Error('the app did not stop within 60 s');
+        }
       }
       const r = await this.robot.request(STORE_API.DELETE, { instance_id: local.instance_id }, 30000);
       if (!replyOk(r)) throw replyErr(r);
-      void this.followRobot(row.id, 'Uninstalling',
-        () => !this.localList.some(a => String(a.id) === row.id), `${this.nameOf(row.id)} uninstalled.`);
+      void this.followRobot(row.id, 'Uninstalling', commandId(r),
+        () => !this.localList.some(a => String(a.id) === row.id), `${this.nameOf(row.id)} uninstalled.`,
+        undefined, 3 * 60_000);
     } catch (e) {
       this.busy.delete(row.id);
       this.showMsg(`${this.nameOf(row.id)}: ${describeError(e)}`, 'error');
@@ -922,16 +979,27 @@ export class UnistorePage {
     return strip;
   }
 
+  /** 1017. A just-started app needs a few seconds before its own HTTP
+   *  server answers the agent, so failures are retried for ~30 s before the
+   *  error (with a Retry button) is shown. */
   private async loadActions(inst: string): Promise<void> {
     this.actionsByInst.set(inst, 'loading');
-    try {
-      const r = await this.robot.request(STORE_API.QUERY_APP_ACTIONS, { instance_id: inst }, 15000);
-      if (!replyOk(r)) throw replyErr(r);
-      const list = (r.data as { actions?: StoreAction[] } | undefined)?.actions;
-      this.actionsByInst.set(inst, Array.isArray(list) ? list : []);
-    } catch (e) {
-      this.actionsByInst.set(inst, describeError(e));
+    let last: unknown = null;
+    for (let attempt = 0; attempt < 10 && !this.destroyed; attempt++) {
+      if (attempt) await sleep(3000);
+      if (this.actionsByInst.get(inst) !== 'loading') return;   // app stopped meanwhile
+      try {
+        const r = await this.robot.request(STORE_API.QUERY_APP_ACTIONS, { instance_id: inst }, 15000);
+        if (!replyOk(r)) throw replyErr(r);
+        const list = (r.data as { actions?: StoreAction[] } | undefined)?.actions;
+        this.actionsByInst.set(inst, Array.isArray(list) ? list : []);
+        this.render();
+        return;
+      } catch (e) {
+        last = e;
+      }
     }
+    if (this.actionsByInst.get(inst) === 'loading') this.actionsByInst.set(inst, describeError(last));
     this.render();
   }
 
@@ -1024,6 +1092,12 @@ function actionLabel(a: StoreAction): string {
   // Single clips carry generated names (vq_g1_<motion>_rollout_…): show the motion.
   const m = /^vq_g1_(.+?)_rollout/.exec(n);
   return m ? `${m[1]} (clip ${a.id})` : n;
+}
+
+/** command_id of an accepted agent command (data.command_id), if any. */
+function commandId(r: StoreRobotReply): string | null {
+  const id = (r.data as { command_id?: unknown } | undefined)?.command_id;
+  return typeof id === 'string' && id ? id : null;
 }
 
 function isRunning(a: StoreApp): boolean {

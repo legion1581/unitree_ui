@@ -115,6 +115,7 @@ npm run build && npm run preview
 - **Error handling** — live decoding of firmware fault messages with snapshot + delta reconciliation; NavBar badge with active-count chip, click-anchored popover, transient toast on new faults, and a grouped full-screen list of every active error.
 - **Service manager** — list MCF services, start / stop with protection handling.
 - **Account manager** — Unitree cloud account: devices, firmware, tutorials, sharing, raw debug API console.
+- **UniStore** — G1 (OTA ≥ 1.5.6): Unitree's app store without the phone app. Sign in with your Unitree account, browse the apps linked to your robot (App Store + Developer lists), install / update / start / stop / uninstall them on the robot, play an app's actions (e.g. a dance) and stop them mid-way, accept website "quick deploy" requests, and manage the robot-side store runtime (install / restart / reinstall). The unistore.unitree.com website is also embedded as a tab.
 - **3D LiDAR Mapping (SLAM)** — Go2 only: build maps, localize, navigate, patrol, auto-dock and charge; local IndexedDB cache + zip import/export.
 - **Bluetooth setup** — pair the robot over BLE (V1/V2 for legacy firmware, V3 for G1 ≥ 1.5.1 / Go2 ≥ 1.1.15) to configure WiFi without the phone app.
 - **BLE remote relay** — pair a Unitree BLE remote, forward joystick + buttons to the robot over WebRTC.
