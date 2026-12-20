@@ -832,13 +832,30 @@ export class UnitreeCloudAPI {
   }
 
   getFirmwareDownloadUrl(downloadPath: string): string {
-    if (downloadPath.startsWith('http')) return downloadPath;
-    // The API returns `download` as an unencoded path (e.g. ".../package_..._G1_Edu+_...upk")
-    // while the parallel `packageName` field is URL-encoded ("..._G1_Edu%2B_..."). The CDN
-    // routes on the encoded form — fetching the raw `+` returns 404 because `+` decodes to
-    // a space in URL parsers. Percent-encode each path segment (preserving the slashes).
-    const encoded = downloadPath.split('/').map(s => encodeURIComponent(s)).join('/');
-    return `${FIRMWARE_CDN}${encoded}`;
+    // The OSS object key contains a literal `+` ("..._G1_Edu+_...upk"), so the
+    // URL must carry it exactly once-encoded as `%2B`:
+    //   raw `+`  → OSS reads a space         → 404
+    //   `%2B`    → key "..._Edu+_..."         → 200
+    //   `%252B`  → key "..._Edu%2B_..."       → 404 NoSuchKey
+    // The API has returned `download` both unencoded (`+`) and already
+    // encoded (`%2B`, as in the parallel `packageName` field). Encoding the
+    // latter again gave the NoSuchKey seen on G1 1.5.7.52 (2026-12-19), so
+    // decode each segment first, then encode it once. Full URLs get the same
+    // treatment on their path.
+    let base = FIRMWARE_CDN;
+    let path = downloadPath;
+    if (/^https?:\/\//i.test(downloadPath)) {
+      const u = new URL(downloadPath);
+      base = u.origin;
+      path = u.pathname;
+    }
+    const once = (seg: string): string => {
+      let raw = seg;
+      try { raw = decodeURIComponent(seg); } catch { /* stray '%': keep as-is */ }
+      return encodeURIComponent(raw);
+    };
+    const encoded = path.split('/').map(once).join('/');
+    return `${base}${encoded.startsWith('/') ? '' : '/'}${encoded}`;
   }
 
   // ─── OTA: server-orchestrated firmware upgrade ───────────────────
