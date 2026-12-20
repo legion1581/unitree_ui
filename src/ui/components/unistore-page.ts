@@ -131,6 +131,9 @@ interface Busy {
 }
 
 const SN_KEY = 'unitree_last_sn_g1';
+/** service-manager runtime_state values that are still moving. "running" is
+ *  a settled state even though it also ends in -ing. */
+const TRANSITIONAL_RUNTIME = /^(installing|uninstalling|reinstalling|restarting|downloading|starting|stopping)$/;
 
 export class UnistorePage {
   private container: HTMLElement;
@@ -439,7 +442,8 @@ export class UnistorePage {
         await sleep(4000);
         await this.loadServiceStatus();
         const st = this.svc?.runtime_state ?? '';
-        if (st && !/ing$/.test(st)) break; // installing / restarting / uninstalling → keep waiting
+        // installing / restarting / uninstalling / … → keep waiting ("running" is settled)
+        if (st && !TRANSITIONAL_RUNTIME.test(st)) break;
       }
       this.showMsg(`Store runtime: ${this.svc?.runtime_state ?? this.svcError ?? 'unknown'}.`, this.svc?.healthy ? 'ok' : 'info');
       void this.loadAll();
