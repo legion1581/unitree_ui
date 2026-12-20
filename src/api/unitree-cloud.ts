@@ -1106,10 +1106,13 @@ export class UnitreeCloudAPI {
     return this.storeCall<StoreApp>('GET', 'info', { actionId, actionVersionId: String(actionVersionId) });
   }
 
-  /** One-shot token the robot uses to fetch the package (action_store 1002/1008). */
+  /** One-shot token the robot uses to fetch the package (action_store 1002/1008).
+   *  `type` is the list the app came from, NOT the menu id: App Store (menu 6) = 1,
+   *  Developer/test (menu 7) = 2, staff review (menu 8) = 3 (AppInfoViewModel.getToken).
+   *  The menu ids themselves are answered with code 1000 "type error". */
   async storeDownloadToken(actionId: string, actionVersionId: string | number, sn: string, kind: StoreListKind): Promise<string> {
     return this.storeCall<string>('GET', 'token', {
-      actionId, actionVersionId: String(actionVersionId), sn, type: kind === 'test' ? '7' : '6',
+      actionId, actionVersionId: String(actionVersionId), sn, type: kind === 'test' ? '2' : '1',
     });
   }
 

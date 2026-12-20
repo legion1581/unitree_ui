@@ -57,7 +57,23 @@ export const STORE_API = {
   MANAGER_RESTART: 1014,
   MANAGER_REINSTALL: 1015,
   MANAGER_INSTALL: 1016,
+  /** Not in Explorer 2.3.0 (it never runs actions itself); taken from
+   *  action_store_server's ApiId enum (debug info): GET
+   *  /api/v1/command/app/action/query?instance_id=… on the agent. */
+  QUERY_APP_ACTIONS: 1017,
 } as const;
+
+/** One playable action of a running app (agent action/query). `kind`
+ *  "combined" is the full performance (music + clips), "single" one clip. */
+export interface StoreAction {
+  id: number | string;
+  name?: string;
+  key?: string;
+  alias?: { en?: string; zh?: string };
+  kind?: string;
+  duration?: number;
+  audio?: boolean;
+}
 
 /** com.unitree.data.RobotAppResult — the JSON string inside an action_store
  *  response. `code` "0" = success. */
@@ -159,6 +175,11 @@ export class UnistorePage {
   private localList: StoreApp[] = [];
   private deploys: StoreApp[] = [];
   private busy = new Map<string, Busy>();       // app id → in-flight operation
+  /** instance_id → actions (1017); 'loading' while the query is in flight,
+   *  an Error string if it failed. Cleared when the app stops. */
+  private actionsByInst = new Map<string, StoreAction[] | 'loading' | string>();
+  /** instance_id → the action we started and when it should end. */
+  private playing = new Map<string, { id: string; name: string; until: number; timer: number }>();
   private pendingDeploy = new Map<string, number>(); // app id → deployRecordId to report
   private loadSeq = 0;
   private destroyed = false;
@@ -275,6 +296,7 @@ export class UnistorePage {
 
   destroy(): void {
     this.destroyed = true;
+    for (const inst of [...this.playing.keys()]) this.clearPlaying(inst);
     if (this.deployTimer !== null) window.clearInterval(this.deployTimer);
     this.container.remove();
   }
@@ -405,6 +427,12 @@ export class UnistorePage {
       const r = await this.robot.request(STORE_API.INSTALLED_LIST, { token: '' });
       if (!replyOk(r)) throw replyErr(r);
       this.localList = r.data?.apps ?? [];
+      for (const inst of [...this.actionsByInst.keys()]) {
+        if (!this.localList.some((a) => a.instance_id === inst && isRunning(a))) {
+          this.actionsByInst.delete(inst);
+          this.clearPlaying(inst);
+        }
+      }
     } catch (e) {
       this.localList = [];
       throw new Error(`Robot app list: ${describeError(e)}`);
@@ -545,12 +573,46 @@ export class UnistorePage {
       }, 30000);
       if (!replyOk(r)) throw replyErr(r);
       if (opts.deployRecordId !== undefined) this.pendingDeploy.set(app.id, opts.deployRecordId);
-      // Completion arrives as app.installation.success / .failed.
-      this.setBusy(row.id, opts.upgrade ? 'Updating' : 'Installing');
+      // Completion arrives as app.installation.success / .failed. The event
+      // crosses agent → zenoh → dds_http_bridge → DDS and can be lost, so also
+      // watch the installed list (1001) for the new version.
+      const label = opts.upgrade ? 'Updating' : 'Installing';
+      this.setBusy(row.id, label);
+      const want = String(app.versionId);
+      void this.followRobot(row.id, label, () => {
+        const l = this.localList.find(a => String(a.id) === row.id);
+        return !!l && String(l.versionId ?? '') === want && /installed/i.test(String(l.install_status ?? 'installed'));
+      }, `${app.name ?? app.id} installed.`, () => {
+        const rec = this.pendingDeploy.get(app.id);
+        if (rec !== undefined) {
+          this.pendingDeploy.delete(app.id);
+          cloudApi.storeDeployIsDownload(1, rec).catch(() => { /* best effort, like the app */ });
+        }
+      });
     } catch (e) {
       this.busy.delete(row.id);
       this.showMsg(`${app.name ?? app.id}: ${describeError(e)}`, 'error');
       this.render();
+    }
+  }
+
+  /** Poll the robot's installed list (1001) every 5 s while `id` is still
+   *  busy with `label`, until `done()` holds (or 10 min). Covers a lost
+   *  rt/event/action_store event; a real event that arrives first clears the
+   *  busy state and ends the loop. */
+  private async followRobot(id: string, label: string, done: () => boolean, okMsg: string, onDone?: () => void): Promise<void> {
+    const t0 = Date.now();
+    while (!this.destroyed && this.busy.get(id)?.label === label && Date.now() - t0 < 10 * 60_000) {
+      await sleep(5000);
+      if (this.busy.get(id)?.label !== label) return;
+      try { await this.loadRobot(); } catch { continue; }
+      if (done()) {
+        this.busy.delete(id);
+        this.showMsg(okMsg, 'ok');
+        onDone?.();
+        this.render();
+        return;
+      }
     }
   }
 
@@ -586,6 +648,8 @@ export class UnistorePage {
       }
       const r = await this.robot.request(STORE_API.DELETE, { instance_id: local.instance_id }, 30000);
       if (!replyOk(r)) throw replyErr(r);
+      void this.followRobot(row.id, 'Uninstalling',
+        () => !this.localList.some(a => String(a.id) === row.id), `${this.nameOf(row.id)} uninstalled.`);
     } catch (e) {
       this.busy.delete(row.id);
       this.showMsg(`${this.nameOf(row.id)}: ${describeError(e)}`, 'error');
@@ -722,6 +786,7 @@ export class UnistorePage {
       prog.appendChild(lbl);
       main.appendChild(prog);
     }
+    if (row.local?.instance_id && isRunning(row.local) && !b) main.appendChild(this.actionStrip(row.local.instance_id));
     card.appendChild(main);
 
     const actions = document.createElement('div');
@@ -818,6 +883,100 @@ export class UnistorePage {
       ?? '';
   }
 
+  /** Chips for a running app's actions (1017) plus Stop while one plays. */
+  private actionStrip(inst: string): HTMLElement {
+    const strip = document.createElement('div');
+    strip.className = 'unistore-play';
+    const acts = this.actionsByInst.get(inst);
+    if (acts === undefined) {
+      void this.loadActions(inst);
+      strip.textContent = 'Loading actions…';
+      return strip;
+    }
+    if (acts === 'loading') { strip.textContent = 'Loading actions…'; return strip; }
+    if (typeof acts === 'string') {
+      strip.textContent = `Actions unavailable: ${acts} `;
+      strip.appendChild(this.actionBtn('Retry', '', false, () => { this.actionsByInst.delete(inst); this.render(); }));
+      return strip;
+    }
+    if (!acts.length) { strip.textContent = 'This app reports no actions.'; return strip; }
+    const now = this.playing.get(inst);
+    // The combined performance first, then the single clips.
+    const sorted = [...acts].sort((a, b) => (a.kind === 'combined' ? 0 : 1) - (b.kind === 'combined' ? 0 : 1));
+    for (const a of sorted) {
+      const label = actionLabel(a);
+      const dur = a.duration ? ` ${a.duration.toFixed(1)} s` : '';
+      const btn = this.actionBtn(`▶ ${label}${dur}`, a.kind === 'combined' ? 'primary' : '', !!now, () => this.runAction(inst, a));
+      btn.classList.add('chip');
+      btn.title = [a.kind, a.audio ? 'with music' : '', a.key].filter(Boolean).join(' · ');
+      strip.appendChild(btn);
+    }
+    if (now) {
+      const left = Math.max(0, Math.ceil((now.until - Date.now()) / 1000));
+      const st = document.createElement('span');
+      st.className = 'unistore-play-now';
+      st.textContent = `Playing ${now.name}${left ? ` (~${left} s)` : ''}`;
+      strip.appendChild(st);
+    }
+    strip.appendChild(this.actionBtn('■ Stop action', 'danger chip', false, () => this.stopAction(inst)));
+    return strip;
+  }
+
+  private async loadActions(inst: string): Promise<void> {
+    this.actionsByInst.set(inst, 'loading');
+    try {
+      const r = await this.robot.request(STORE_API.QUERY_APP_ACTIONS, { instance_id: inst }, 15000);
+      if (!replyOk(r)) throw replyErr(r);
+      const list = (r.data as { actions?: StoreAction[] } | undefined)?.actions;
+      this.actionsByInst.set(inst, Array.isArray(list) ? list : []);
+    } catch (e) {
+      this.actionsByInst.set(inst, describeError(e));
+    }
+    this.render();
+  }
+
+  /** 1005 → agent POST /api/v1/command/app/action/run. The app's controller
+   *  takes over the legs (user-ctrl FSM) and hands back to the official
+   *  controller when the clip ends, so the robot must be standing (walk FSM). */
+  private async runAction(inst: string, a: StoreAction): Promise<void> {
+    const name = actionLabel(a);
+    try {
+      const r = await this.robot.request(STORE_API.RUN, { instance_id: inst, action_id: String(a.id) }, 15000);
+      if (!replyOk(r)) throw replyErr(r);
+      this.clearPlaying(inst);
+      const ms = (a.duration ?? 0) * 1000 + 2000;   // + transit / handback
+      const timer = window.setInterval(() => {
+        const p = this.playing.get(inst);
+        if (!p || Date.now() >= p.until) this.clearPlaying(inst);
+        this.render();
+      }, 1000);
+      this.playing.set(inst, { id: String(a.id), name, until: Date.now() + ms, timer });
+      this.showMsg(`${name}: started. Keep clear of the robot.`, 'ok');
+    } catch (e) {
+      this.showMsg(`${name}: ${describeError(e)}`, 'error');
+    }
+    this.render();
+  }
+
+  /** 1006 → agent POST /api/v1/command/apps/action/stop {instance_id}. */
+  private async stopAction(inst: string): Promise<void> {
+    try {
+      const r = await this.robot.request(STORE_API.STOP_ACTION, { instance_id: inst }, 15000);
+      if (!replyOk(r)) throw replyErr(r);
+      this.showMsg('Stop sent; the app hands control back to the robot.', 'info');
+    } catch (e) {
+      this.showMsg(`Stop action: ${describeError(e)}`, 'error');
+    }
+    this.clearPlaying(inst);
+    this.render();
+  }
+
+  private clearPlaying(inst: string): void {
+    const p = this.playing.get(inst);
+    if (p) window.clearInterval(p.timer);
+    this.playing.delete(inst);
+  }
+
   private setBusy(id: string, label: string): void {
     const prev = this.busy.get(id);
     this.busy.set(id, { label, progress: prev?.progress ?? null });
@@ -858,6 +1017,13 @@ function replyOk(r: StoreRobotReply): boolean {
 
 function replyErr(r: StoreRobotReply): Error {
   return new Error(r.message || (r.data && typeof r.data.error === 'string' ? r.data.error : '') || `robot code ${r.code}`);
+}
+
+function actionLabel(a: StoreAction): string {
+  const n = a.alias?.en || a.name || a.key || String(a.id);
+  // Single clips carry generated names (vq_g1_<motion>_rollout_…): show the motion.
+  const m = /^vq_g1_(.+?)_rollout/.exec(n);
+  return m ? `${m[1]} (clip ${a.id})` : n;
 }
 
 function isRunning(a: StoreApp): boolean {

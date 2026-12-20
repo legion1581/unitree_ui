@@ -4344,3 +4344,15 @@ html[data-theme="light"] .unistore-deploy { color: #8a5a00; }
 html[data-theme="light"] .unistore-svc-panel { background: #f8f9fc; border-bottom-color: #dde2ea; }
 html[data-theme="light"] .unistore-svc-grid .v { color: #1d2230; }
 html[data-theme="light"] .unistore-svc-banner { color: #3a4a9a; }
+
+.unistore-play {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: #8e92a4;
+}
+.unistore-btn.chip { min-width: 0; padding: 4px 10px; font-size: 12px; }
+.unistore-play-now { color: #4ade80; }
