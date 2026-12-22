@@ -44,6 +44,8 @@ export interface SettingsCallbacks {
   /** Switch the active BLE/gamepad relay. Pass null to deactivate
    *  (falls back to the on-screen joysticks). */
   onInputSourceSelect?: (id: string | null) => void;
+  /** Open the Go2 leg/IMU calibration page (Go2 only). */
+  onOpenCalibration?: () => void;
   /** When provided, an APK-style Audio Player section is rendered (audiohub
    *  record / upload / list / play / loop / rename / delete). */
   audio?: AudioPlayerCallbacks;
@@ -219,6 +221,14 @@ export class SettingsPage {
     if (callbacks.onInternetRemoteToggle) {
       other.appendChild(this.buildInternetRemoteSection());
     }
+    if (isGo2 && callbacks.onOpenCalibration) {
+      other.appendChild(this.buildNavSection(
+        'Calibration',
+        'Zero the leg joints and correct the IMU offset (Unitree Go app parity).',
+        'Open',
+        callbacks.onOpenCalibration,
+      ));
+    }
     this.appendIfPopulated(content, other);
 
     // ── Audio Player ── APK-style audiohub recorder / library.
@@ -328,6 +338,38 @@ export class SettingsPage {
       if (partial.activeInputSourceId) this.btRemoteLastActiveId = partial.activeInputSourceId;
       this.refreshBtRemoteSection();
     }
+  }
+
+  /** A row whose control is a navigation button (opens a sub-page) rather
+   *  than a toggle. Same layout as buildToggleSection. */
+  private buildNavSection(
+    title: string,
+    description: string,
+    buttonLabel: string,
+    onClick: () => void,
+  ): HTMLElement {
+    const section = document.createElement('div');
+    section.className = 'settings-section';
+
+    const text = document.createElement('div');
+    text.className = 'settings-text';
+    const t = document.createElement('div');
+    t.className = 'settings-title';
+    t.textContent = title;
+    text.appendChild(t);
+    const d = document.createElement('div');
+    d.className = 'settings-desc';
+    d.textContent = description;
+    text.appendChild(d);
+
+    const btn = document.createElement('button');
+    btn.className = 'settings-nav-btn';
+    btn.textContent = buttonLabel;
+    btn.addEventListener('click', onClick);
+
+    section.appendChild(text);
+    section.appendChild(btn);
+    return section;
   }
 
   private buildToggleSection(

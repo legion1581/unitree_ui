@@ -35,11 +35,12 @@ import { ErrorsBadge } from './components/errors-badge';
 import { ErrorToastHost } from './components/error-toast';
 import { ErrorsPage } from './components/errors-page';
 import { UnistorePage, type StoreRobotEvent, type StoreRobotReply } from './components/unistore-page';
+import { CalibrationPage } from './components/calibration-page';
 import { AudioRecorder, convertFileToWav } from './audio-recorder';
 import type { WebRTCConnection } from '../connection/webrtc';
 import type { Scene3D } from './scene/scene';
 
-type Screen = 'landing' | 'connection' | 'hub' | 'control' | 'status' | 'services' | 'settings' | 'app-settings' | 'mapping' | 'account' | 'bt' | 'errors' | 'teaching' | 'unistore';
+type Screen = 'landing' | 'connection' | 'hub' | 'control' | 'status' | 'services' | 'settings' | 'app-settings' | 'mapping' | 'account' | 'bt' | 'errors' | 'teaching' | 'unistore' | 'calibration';
 
 /** Translate raw connector errors into user-facing messages. The G1
  *  RockChip accepts a single WebRTC client at a time — 429 on con_ing
@@ -140,6 +141,12 @@ export class App {
     activeInputSourceId: null,
   };
   private mappingPage: MappingPage | null = null;
+  private calibrationPage: CalibrationPage | null = null;
+  /** Request id → resolver, for awaiting a single rt/api/*\/response by id
+   *  (calibration drives bashrunner + motion_switcher steps sequentially and
+   *  needs each step's success before firing the next). Resolved from
+   *  logResponse, which sees every response before the per-topic handlers. */
+  private reqAwaits: Map<number, (code: number) => void> = new Map();
   private accountPage: AccountPage | null = null;
   private serviceEntries: ServiceEntry[] = [];
   private serviceReportTimer: ReturnType<typeof setInterval> | null = null;
@@ -768,6 +775,25 @@ export class App {
     this.refreshInputSources();
   }
 
+  /** Go2 leg + IMU calibration, reached from the Controls (Settings) page.
+   *  Mirrors the Unitree Go app's Body/IMU calibration flows. */
+  private showCalibrationScreen(): void {
+    this.currentScreen = 'calibration';
+    this.calibrationPage?.destroy();
+    this.root.innerHTML = '';
+    this.root.className = 'app-root calibration-screen';
+    this.btStatusIcon?.setVisible(true); this.themeToggle?.setVisible(true);
+    this.accountStatusIcon?.setVisible(true);
+    this.errorsBadgeFloating?.setVisible(true);
+
+    this.calibrationPage = new CalibrationPage(this.root, {
+      onBack: () => this.showSettingsScreen(),
+      releaseMotion: () => this.releaseMotionAwait(),
+      runScript: (line: string) => this.runBashScriptAwait(line),
+      isConnected: () => !!this.dataHandler,
+    });
+  }
+
   /** Single source of truth for the SettingsCallbacks bundle. Both the
    *  hub Settings page and the in-control drawer use this so the same
    *  controls live in both places. */
@@ -785,6 +811,8 @@ export class App {
       onRemoteIdSet: (id: string) => this.sendRemoteIdSet(id),
       onInternetRemoteToggle: (on: boolean) => this.sendInternetRemote(on),
       onInputSourceSelect: (id: string | null) => this.setActiveInputSource(id),
+      // Go2 leg + IMU calibration (Unitree Go app parity). Quadruped only.
+      onOpenCalibration: cloudApi.connectFamily === 'Go2' ? () => this.showCalibrationScreen() : undefined,
       // H2 has no audiohub service over WebRTC (requests time out), so no
       // Audio Player there.
       audio: cloudApi.connectFamily === 'H2' ? undefined : {
@@ -1429,6 +1457,37 @@ export class App {
     return id;
   }
 
+  /** Await a single request's response by id. Resolves true on code==0,
+   *  false on any error code, a missing id, or a 20 s timeout. Used by the
+   *  calibration flow to sequence steps. */
+  private awaitRequest(id: number | undefined): Promise<boolean> {
+    if (id === undefined) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        this.reqAwaits.delete(id);
+        resolve(false);
+      }, 20000);
+      this.reqAwaits.set(id, (code) => {
+        clearTimeout(timer);
+        resolve(code === 0);
+      });
+    });
+  }
+
+  /** Fire a bashrunner script and resolve once the robot answers (code==0). */
+  private runBashScriptAwait(scriptLine: string): Promise<boolean> {
+    return this.awaitRequest(this.runBashScript(scriptLine));
+  }
+
+  /** Release the motors to zero torque (motion_switcher RELEASE_MOTION,
+   *  api_id 1003) and await the ack. First step of every calibration flow. */
+  private releaseMotionAwait(): Promise<boolean> {
+    const id = this.publishRequestLogged(
+      RTC_TOPIC.MOTION_SWITCHER, 1003, undefined, { label: 'calib/release-motion' },
+    );
+    return this.awaitRequest(id);
+  }
+
   /** Wrap publishRequest in a collapsed devtools group so every API
    *  call (status / errors / services / controls / mapping pages, plus
    *  action-bar dispatch) renders as a single chevroned line with the
@@ -1467,6 +1526,12 @@ export class App {
     const code = d?.header?.status?.code;
     const apiId = d?.header?.identity?.api_id;
     const respId = d?.header?.identity?.id;
+    // Resolve any step awaiting this request id (calibration sequencer).
+    if (respId !== undefined && this.reqAwaits.has(respId)) {
+      const resolve = this.reqAwaits.get(respId)!;
+      this.reqAwaits.delete(respId);
+      resolve(code ?? -1);
+    }
     const niceLabel = topic.replace(/^rt\/api\//, '').replace(/\/response$/, '');
     const status = code === 0 ? 'OK ' : 'ERR';
     // Short data preview in the header; full payload is inside the group.
@@ -3109,6 +3174,9 @@ export class App {
     this.errorsPage = null;
     this.closeUnistore();
     this.errorStore.clear();
+    this.calibrationPage?.destroy();
+    this.calibrationPage = null;
+    this.reqAwaits.clear();
     this.mappingPage?.destroy();
     this.mappingPage = null;
     this.accountPage?.destroy();

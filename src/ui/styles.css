@@ -4356,3 +4356,130 @@ html[data-theme="light"] .unistore-svc-banner { color: #3a4a9a; }
 }
 .unistore-btn.chip { min-width: 0; padding: 4px 10px; font-size: 12px; }
 .unistore-play-now { color: #4ade80; }
+
+/* ── Settings nav button (opens a sub-page, e.g. Calibration) ── */
+.settings-nav-btn {
+  flex: 0 0 auto;
+  padding: 8px 18px;
+  border-radius: 8px;
+  border: 1px solid #6879e4;
+  background: rgba(104, 121, 228, 0.12);
+  color: #aeb9ff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.settings-nav-btn:hover { background: #6879e4; color: #fff; }
+.settings-nav-btn:active { transform: translateY(1px); }
+
+/* ── Go2 Calibration page ── */
+.app-root.calibration-screen { display: flex; flex-direction: column; }
+.calibration-page { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.calib-content { display: flex; flex-direction: column; gap: 16px; }
+
+.calib-warn {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(240, 180, 40, 0.1);
+  border: 1px solid rgba(240, 180, 40, 0.35);
+  color: #e3b341;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.calib-menu { display: flex; flex-direction: column; gap: 12px; }
+.calib-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(26, 29, 35, 0.5);
+  border: 1px solid #1f2229;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.calib-card:hover { border-color: #6879e4; background: rgba(104, 121, 228, 0.08); }
+.calib-card img {
+  width: 92px; height: 60px; object-fit: contain;
+  background: #0d0f13; border-radius: 8px; flex: 0 0 auto;
+}
+.calib-card-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.calib-card-title { font-size: 15px; font-weight: 600; color: #e0e0e0; }
+.calib-card-desc { font-size: 12px; color: #888; line-height: 1.35; }
+
+.calib-flow-bar { display: flex; align-items: center; gap: 12px; }
+.calib-flow-back {
+  background: none; border: none; color: #6879e4;
+  font-size: 14px; cursor: pointer; padding: 0;
+}
+.calib-flow-back:disabled { color: #555; cursor: default; }
+.calib-flow-title { font-size: 15px; font-weight: 600; color: #e0e0e0; }
+.calib-step-chip {
+  margin-left: auto;
+  font-size: 12px; font-weight: 600;
+  color: #aeb9ff; background: rgba(104, 121, 228, 0.12);
+  padding: 3px 12px; border-radius: 12px;
+}
+
+.calib-panel {
+  display: flex; flex-direction: column; align-items: center; gap: 14px;
+  padding: 16px;
+  border-radius: 12px;
+  background: rgba(26, 29, 35, 0.5);
+  border: 1px solid #1f2229;
+}
+.calib-tip { font-size: 13px; color: #888; text-align: center; }
+.calib-img {
+  width: 100%; max-width: 460px; height: auto;
+  background: #0d0f13; border-radius: 10px; padding: 8px;
+}
+.calib-text {
+  font-size: 14px; color: #d4d4d4; line-height: 1.5;
+  text-align: center; max-width: 460px;
+}
+.calib-status { font-size: 13px; min-height: 18px; text-align: center; }
+.calib-status.running { color: #6879e4; }
+.calib-status.error { color: #f87171; }
+
+.calib-action-btn {
+  min-width: 160px;
+  padding: 12px 24px;
+  border-radius: 10px;
+  border: none;
+  background: #6879e4;
+  color: #fff;
+  font-size: 15px; font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, opacity 0.15s;
+}
+.calib-action-btn:hover { background: #5568d3; }
+.calib-action-btn:active { transform: translateY(1px); }
+.calib-action-btn:disabled { opacity: 0.5; cursor: default; }
+
+.calib-success {
+  display: flex; flex-direction: column; align-items: center; gap: 14px;
+  padding: 40px 20px;
+  text-align: center;
+}
+.calib-success-tick {
+  width: 64px; height: 64px; line-height: 64px;
+  border-radius: 50%;
+  background: rgba(74, 222, 128, 0.12);
+  color: #4ade80;
+  font-size: 34px;
+}
+.calib-success-title { font-size: 18px; font-weight: 600; color: #e0e0e0; }
+.calib-success-desc { font-size: 14px; color: #999; line-height: 1.5; max-width: 360px; }
+
+/* Light theme */
+html[data-theme="light"] .calib-card,
+html[data-theme="light"] .calib-panel { background: #f4f5f8; border-color: #e2e4ea; }
+html[data-theme="light"] .calib-card-title,
+html[data-theme="light"] .calib-flow-title,
+html[data-theme="light"] .calib-success-title { color: #1a1d23; }
+html[data-theme="light"] .calib-text { color: #333; }
+html[data-theme="light"] .calib-img,
+html[data-theme="light"] .calib-card img { background: #fff; }
