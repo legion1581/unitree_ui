@@ -71,6 +71,15 @@ function signByte(t: number): number {
   return t > 127 ? t - 256 : t;
 }
 
+
+/** Go2 sport commands the AI module registers only when the configured payload
+ *  (sport_payload_json mass) is 1 kg or less: FrontFlip, LeftFlip, 2042, BackFlip,
+ *  HandStand, FreeBound, FreeJump, FreeAvoid, BackStand, CrossStep, 2058, RageMode. */
+const GO2_PAYLOAD_GATED_APIS = new Set<number>([
+  SPORT_CMD.FrontFlip, SPORT_CMD.LeftFlip, 2042, SPORT_CMD.BackFlip, SPORT_CMD.HandStand,
+  SPORT_CMD.FreeBound, SPORT_CMD.FreeJump, SPORT_CMD.FreeAvoid, SPORT_CMD.BackStand,
+  SPORT_CMD.CrossStep, 2058, SPORT_CMD.RageMode,
+]);
 export class App {
   private root: HTMLElement;
   private currentScreen: Screen = 'landing';
@@ -1571,6 +1580,14 @@ export class App {
       if (R1_FSM_ERRORS[code] && cloudApi.connectFamily === 'R1' && apiId === G1_STATE_API_ID) {
         this.notifyBlocked(`Robot refused the mode change: ${R1_FSM_ERRORS[code]}`);
       }
+      // Go2: with a payload over 1 kg configured, the AI module never registers
+      // the flip / acrobatic commands, so they come back 3203 (not registered).
+      if (cloudApi.connectFamily === 'Go2' && code === 3203 && niceLabel === 'sport'
+          && apiId !== undefined && GO2_PAYLOAD_GATED_APIS.has(apiId)) {
+        this.notifyBlocked(
+          "The robot didn't accept this move. Flips and acrobatic moves are turned off while a " +
+          'payload over 1 kg is set (Calibration → Payload Configuration).', 5000);
+      }
     }
   }
 
@@ -3025,7 +3042,7 @@ export class App {
 
   /** Shared transient toast used by the guarded paths. Throttled to once per
    *  second so a held joystick (or a jabbed action row) can't strobe it. */
-  private notifyBlocked(message: string): void {
+  private notifyBlocked(message: string, durationMs = 2500): void {
     const now = performance.now();
     if (now - this.estopToastLastShownAt < 1000) return;
     this.estopToastLastShownAt = now;
@@ -3040,7 +3057,7 @@ export class App {
     this.estopToastEl.classList.add('show');
     this.estopToastTimer = setTimeout(() => {
       this.estopToastEl?.classList.remove('show');
-    }, 2500);
+    }, durationMs);
   }
 
   private clearEstopToast(): void {
