@@ -221,10 +221,12 @@ export class SettingsPage {
     if (callbacks.onInternetRemoteToggle) {
       other.appendChild(this.buildInternetRemoteSection());
     }
-    if (isGo2 && callbacks.onOpenCalibration) {
+    if ((isGo2 || family === 'R1') && callbacks.onOpenCalibration) {
       other.appendChild(this.buildNavSection(
         'Calibration',
-        'Zero the leg joints and correct the IMU offset (Unitree Go app parity).',
+        isGo2
+          ? 'Zero the leg joints and correct the IMU offset (Unitree Go app parity).'
+          : 'Body, limb and IMU calibration (Unitree Explorer app parity).',
         'Open',
         callbacks.onOpenCalibration,
       ));

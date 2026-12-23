@@ -151,6 +151,10 @@ export class App {
   };
   private mappingPage: MappingPage | null = null;
   private calibrationPage: CalibrationPage | null = null;
+  /** R1 calibration inputs: lowstate mode_machine, lowstate IMU (Crotch) and rt/lf/secondary_imu (Body). */
+  private r1ModeMachine: number | null = null;
+  private r1LowImu: { rpy: number[]; temp?: number } | null = null;
+  private r1SecondaryImu: { rpy: number[]; temp?: number } | null = null;
   /** Request id → resolver, for awaiting a single rt/api/*\/response by id
    *  (calibration drives bashrunner + motion_switcher steps sequentially and
    *  needs each step's success before firing the next). Resolved from
@@ -796,12 +800,21 @@ export class App {
     this.errorsBadgeFloating?.setVisible(true);
 
     this.calibrationPage = new CalibrationPage(this.root, {
+      family: cloudApi.connectFamily === 'R1' ? 'R1' : 'Go2',
       onBack: () => this.showSettingsScreen(),
       releaseMotion: () => this.releaseMotionAwait(),
       runScript: (line: string) => this.runBashScriptAwait(line),
       getConfig: (name: string) => this.configRequestAwait(1002, { name }),
       setConfig: (name: string, content: string) => this.configRequestAwait(1001, { name, content }),
       isConnected: () => !!this.dataHandler,
+      // R1 (Explorer 2.3.0 calibration): script response codes, raw requests, body variant, IMUs.
+      runScriptCode: (line: string, timeoutMs?: number) =>
+        this.awaitResponse(this.runBashScript(line), timeoutMs),
+      request: (topic: string, apiId: number, param: unknown, timeoutMs?: number) =>
+        this.awaitResponse(this.publishRequestLogged(topic, apiId, JSON.stringify(param),
+          { label: `${topic.replace(/^rt\/api\//, '').replace(/\/request$/, '')} ${apiId}` }), timeoutMs),
+      machineType: () => this.r1ModeMachine,
+      imu: () => ({ body: this.r1SecondaryImu, crotch: this.r1LowImu }),
     });
   }
 
@@ -823,7 +836,8 @@ export class App {
       onInternetRemoteToggle: (on: boolean) => this.sendInternetRemote(on),
       onInputSourceSelect: (id: string | null) => this.setActiveInputSource(id),
       // Go2 leg + IMU calibration (Unitree Go app parity). Quadruped only.
-      onOpenCalibration: cloudApi.connectFamily === 'Go2' ? () => this.showCalibrationScreen() : undefined,
+      onOpenCalibration: cloudApi.connectFamily === 'Go2' || cloudApi.connectFamily === 'R1'
+        ? () => this.showCalibrationScreen() : undefined,
       // H2 has no audiohub service over WebRTC (requests time out), so no
       // Audio Player there.
       audio: cloudApi.connectFamily === 'H2' ? undefined : {
@@ -1477,13 +1491,13 @@ export class App {
 
   /** Await a single request's response by id and hand back its status code
    *  and data. code is -1 for a missing id or a 20 s timeout. */
-  private awaitResponse(id: number | undefined): Promise<{ code: number; data?: unknown }> {
+  private awaitResponse(id: number | undefined, timeoutMs = 20000): Promise<{ code: number; data?: unknown }> {
     if (id === undefined) return Promise.resolve({ code: -1 });
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.reqAwaits.delete(id);
         resolve({ code: -1 });
-      }, 20000);
+      }, timeoutMs);
       this.reqAwaits.set(id, (code, data) => {
         clearTimeout(timer);
         resolve({ code, data });
@@ -1737,6 +1751,10 @@ export class App {
       this.g1ModeMachine = d.mode_machine;
       this.actionBar?.setG1Machine(d.mode_machine);
     }
+    if (cloudApi.connectFamily === 'R1') {
+      if (typeof d.mode_machine === 'number') this.r1ModeMachine = d.mode_machine;
+      if (d.imu_state?.rpy) this.r1LowImu = { rpy: d.imu_state.rpy, temp: d.imu_state.temperature };
+    }
 
 
     if (d.motor_state) {
@@ -1899,6 +1917,7 @@ export class App {
     const i = data as { rpy?: number[]; temperature?: number };
     const rpy = (i.rpy && i.rpy.length >= 3 ? i.rpy : [0, 0, 0]).slice(0, 3) as [number, number, number];
     this.robotState.crotchImu = { rpy, temp: typeof i.temperature === 'number' ? i.temperature : 0 };
+    if (cloudApi.connectFamily === 'R1') this.r1SecondaryImu = { rpy, temp: i.temperature };
     if (this.currentScreen === 'status' && this.statusPage) {
       this.statusPage.update(this.robotState);
     }

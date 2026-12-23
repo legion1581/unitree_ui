@@ -23,10 +23,31 @@
  * as `sport_payload_json` (rt/api/config: GET_CONFIG 1002, SET_CONFIG 1001,
  * parameter {"name","content"}; content is the JSON the app writes). Code 8202 on
  * GET = nothing stored yet. The sport service reads it at start, so a restart applies it.
+ *
+ * R1 (Unitree Explorer 2.3.0, `com.unitree.r1.ui.standard`): Body calibration
+ * (R1StandardMotorActivity + BodyAutoViewModel), Limb calibration (R1LimbActivity)
+ * and IMU calibration (R1StandardImuActivity + R1ImuModel), with the app's per-body
+ * pictures (`public/calib/r1/`). The body variant is lowstate `mode_machine`
+ * (1 = 26-DOF, 2 = 20-DOF, 3/4 = R1A; R1A has no IMU calibration). R1 is not a
+ * "basic API" robot in the app (CommonUtilsKt.isBasicApi), so it takes the script path:
+ *   - release motion, then `demarcate_zerotorque.sh`
+ *   - Body: optional assisted move (basic_demarcate 1001 {"mode":"auxiliarycali","data":"0"}),
+ *     then `basic_motorcali_motorcali.sh`; code 0 or 255 = success, then joint_offset_json is
+ *     zeroed (and on 0, robot_state 1001 {"name":"ai_sport","switch":1} restarts motion)
+ *   - Limb: `basic_motorcali_partmotorcali.sh <joint bitmask>`
+ *   - IMU: `demarcate_imucalibration.sh`, then imu_offset_json / secondaryimu_offset_json zeroed.
  */
+
+/** One IMU reading: roll / pitch / yaw in radians and temperature in °C. */
+export interface ImuReading {
+  rpy: number[];
+  temp?: number;
+}
 
 /** Result of a calibration command: ok, or a human message for the failure. */
 export interface CalibrationCallbacks {
+  /** Which robot's calibration to show. Default Go2. */
+  family?: 'Go2' | 'R1';
   onBack: () => void;
   /** Fire motion_switcher RELEASE_MOTION (api_id 1003). Resolves true on code==0. */
   releaseMotion: () => Promise<boolean>;
@@ -38,6 +59,14 @@ export interface CalibrationCallbacks {
   setConfig: (name: string, content: string) => Promise<ConfigResult>;
   /** True while the WebRTC data channel is connected. */
   isConnected: () => boolean;
+  /** R1: fire a bashrunner script line and hand back the response code (-1 = no answer). */
+  runScriptCode?: (scriptLine: string, timeoutMs?: number) => Promise<ConfigResult>;
+  /** R1: send a request on an rt/api/<service>/request topic; param is JSON-encoded. */
+  request?: (topic: string, apiId: number, param: unknown, timeoutMs?: number) => Promise<ConfigResult>;
+  /** R1: body variant from lowstate mode_machine, null until a lowstate frame arrives. */
+  machineType?: () => number | null;
+  /** R1: latest Body (rt/lf/secondary_imu) and Crotch (lowstate imu_state) IMU readings. */
+  imu?: () => { body: ImuReading | null; crotch: ImuReading | null };
 }
 
 /** A config_service response: status code (-1 = timeout / not sent) and data. */
@@ -46,9 +75,10 @@ export interface ConfigResult {
   data?: unknown;
 }
 
-/** One action in a step's sequence: a thunk plus the message to show if it fails. */
+/** One action in a step's sequence: a thunk plus the message to show if it fails.
+ *  run may resolve a string instead of false to give a more specific failure message. */
 interface CmdStep {
-  run: () => Promise<boolean>;
+  run: () => Promise<boolean | string>;
   err: string;
 }
 
@@ -69,9 +99,48 @@ interface Panel {
   cmds: CmdStep[];
   /** When true, success of this panel ends the flow (shows the success screen). */
   terminal?: boolean;
+  /** A second button that skips to another panel without a command (R1 "Manual Calibration"). */
+  secondary?: { button: string; next: number };
+  /** Live Body / Crotch IMU readout under the image (R1 IMU page). */
+  liveImu?: boolean;
+  /** Commands run after a terminal panel succeeds; their failures don't fail the flow. */
+  after?: () => Promise<void>;
 }
 
-type FlowKind = 'leg' | 'imu';
+/** A calibration flow: its title, panels and the success screen's description. */
+interface Flow {
+  title: string;
+  panels: Panel[];
+  successDesc: string;
+}
+
+/** R1 limbs, as the app's limb list names them, with the joints each one calibrates. */
+const R1_LIMBS: { name: string; joints: number[] }[] = [
+  { name: 'Left Arm', joints: [15, 16, 17, 18, 19] },
+  { name: 'Right Arm', joints: [22, 23, 24, 25, 26] },
+  { name: 'Left Leg', joints: [0, 1, 2, 3, 4, 5] },
+  { name: 'Right Leg', joints: [6, 7, 8, 9, 10, 11] },
+  { name: 'Waist', joints: [12, 13, 14] },
+  { name: 'Head_PITCH', joints: [29] },
+];
+
+const R1_ZERO_TORQUE = 'demarcate_zerotorque.sh';
+const R1_TOPIC = {
+  demarcate: 'rt/api/basic_demarcate/request',
+  robotState: 'rt/api/robot_state/request',
+};
+/** Long-running robot-side steps (assisted move, motor / limb / IMU calibration). */
+const R1_LONG_MS = 120000;
+
+const R1_ASK =
+  "Calibration configuration will affect the overall performance of the robot's movement. " +
+  'Please do not calibrate arbitrarily.';
+const R1_OFFSET_RESET = 'Calibration successful, offset configuration has been automatically reset for you.';
+
+/** Gson-style float list (the app writes 0.0, not 0). */
+const zeros = (n: number) => `[${Array(n).fill('0.0').join(',')}]`;
+
+const GO2_POWER_CYCLE = (what: string) => `Power-cycle the robot for the ${what}calibration data to take effect.`;
 
 const ASK =
   'Calibration affects the robot’s overall motion performance. ' +
@@ -131,6 +200,8 @@ export class CalibrationPage {
   private container: HTMLElement;
   private content: HTMLElement;
   private cb: CalibrationCallbacks;
+  /** Refresh timer of the live IMU readout (R1 IMU page). */
+  private liveTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(parent: HTMLElement, cb: CalibrationCallbacks) {
     this.cb = cb;
@@ -160,7 +231,17 @@ export class CalibrationPage {
   }
 
   destroy(): void {
+    this.stopLive();
     this.container.remove();
+  }
+
+  private stopLive(): void {
+    if (this.liveTimer) clearInterval(this.liveTimer);
+    this.liveTimer = null;
+  }
+
+  private get isR1(): boolean {
+    return this.cb.family === 'R1';
   }
 
   // ── Flow definitions ──────────────────────────────────────────────
@@ -234,37 +315,285 @@ export class CalibrationPage {
     ];
   }
 
+  // ── R1 flows (Unitree Explorer 2.3.0) ─────────────────────────────
+
+  /** R1 body variant from lowstate mode_machine; the app falls back to 26-DOF. */
+  private r1Type(): number {
+    const t = this.cb.machineType?.() ?? null;
+    return t === 1 || t === 2 || t === 3 || t === 4 ? t : 1;
+  }
+
+  private r1TypeLabel(): string {
+    const raw = this.cb.machineType?.() ?? null;
+    const t = this.r1Type();
+    const name = t === 2 ? '20-DOF' : t === 3 || t === 4 ? `R1A (type ${t})` : '26-DOF';
+    return raw === null ? `Body type not reported yet; assuming ${name}.` : `Body type: ${name} (mode_machine ${raw}).`;
+  }
+
+  private async r1ScriptCode(line: string, timeoutMs?: number): Promise<ConfigResult> {
+    if (this.cb.runScriptCode) return this.cb.runScriptCode(line, timeoutMs);
+    return { code: (await this.cb.runScript(line)) ? 0 : -1 };
+  }
+
+  private async r1Request(topic: string, apiId: number, param: unknown, timeoutMs?: number): Promise<ConfigResult> {
+    return this.cb.request ? this.cb.request(topic, apiId, param, timeoutMs) : { code: -1 };
+  }
+
+  private static failMsg(what: string, r: ConfigResult): string {
+    return r.code === -1 ? `${what}: the robot did not answer.` : `${what} (code ${r.code}).`;
+  }
+
+  private r1Release(): CmdStep {
+    return { run: () => this.cb.releaseMotion(), err: 'Failed to release the motors.' };
+  }
+
+  private r1ZeroTorque(): CmdStep {
+    return {
+      run: async () => {
+        const r = await this.r1ScriptCode(R1_ZERO_TORQUE);
+        return r.code === 0 || CalibrationPage.failMsg('Failed to enter the calibration waiting state', r);
+      },
+      err: '',
+    };
+  }
+
+  /** robot_state 1001 {"name":"ai_sport","switch":1}: the app's openMotion(). */
+  private async r1OpenMotion(): Promise<void> {
+    await this.r1Request(R1_TOPIC.robotState, 1001, { name: 'ai_sport', switch: 1 });
+  }
+
+  private r1BodyFlow(): Flow {
+    const t = this.r1Type();
+    const key = t === 2 ? '20' : t === 3 ? 'a5' : t === 4 ? 'a7' : '26';
+    const img = (n: number) => `/calib/r1/body_r1_${key}_${(t === 3 || t === 4) && n === 3 ? 2 : n}.webp`;
+    const tips =
+      t === 2 ? [
+        'Before calibration, ensure the device is properly hung on the attached bracket. ' +
+          'Click "Next" to enter the calibration waiting state.',
+        'Place the thigh joint in the position shown in the picture to the limit position. Click on ' +
+          '"Assisted Calibration". When assembling the dexterous hand, please use "Manual calibration".',
+        'Please confirm that the joint is in the limit position as shown in the diagram (symmetrical limit ' +
+          'positions for both legs and arms), and click "Calibrate" to complete.',
+      ] : t === 3 || t === 4 ? [
+        'Before calibration, please ensure that the equipment is securely fixed and there are no obstacles ' +
+          'around. Click Next to enter the calibration-ready state.',
+        'Click Auxiliary Calibration. When assembling the dexterous hand, please use Manual Calibration.',
+        'Please confirm that the joints are positioned at the limit as shown in the image (waist and both arms ' +
+          'should be symmetrically aligned at their limit positions), then click Calibrate to complete the process.',
+      ] : [
+        'Before calibration, ensure the device is properly hung on the attached bracket and insert the limit pin ' +
+          'into the waist calibration hole. Click "Next" to enter the calibration waiting state.',
+        'Rotate the waist joint counterclockwise to the limit position, and place the thigh joint in the position ' +
+          'shown in the picture to the limit position. Click on "Assisted Calibration". When assembling the ' +
+          'dexterous hand, please use "Manual calibration".',
+        'Please confirm that the joint is in the limit position as shown in the diagram (symmetrical limit ' +
+          'positions for both legs and arms), and click "Calibrate" to complete.',
+      ];
+    let code = -1;
+    return {
+      title: 'Body Calibration',
+      successDesc: R1_OFFSET_RESET,
+      panels: [
+        {
+          label: 'Step One', image: img(1), text: tips[0], button: 'Next step',
+          cmds: [this.r1Release(), this.r1ZeroTorque()],
+        },
+        {
+          label: 'Step Two', image: img(2), text: tips[1], button: 'Assisted Calibration',
+          confirm: 'The device will now auto-move to its calibration limit position; please stand clear.',
+          secondary: { button: 'Manual Calibration', next: 2 },
+          cmds: [{
+            run: async () => {
+              const r = await this.r1Request(R1_TOPIC.demarcate, 1001, { mode: 'auxiliarycali', data: '0' }, R1_LONG_MS);
+              return r.code === 0 || CalibrationPage.failMsg('Assisted calibration failed', r);
+            },
+            err: '',
+          }],
+        },
+        {
+          label: 'Step Three', image: img(3), text: tips[2], button: 'Calibrate',
+          cmds: [{
+            run: async () => {
+              const r = await this.r1ScriptCode('basic_motorcali_motorcali.sh', R1_LONG_MS);
+              code = r.code;
+              return r.code === 0 || r.code === 255 || CalibrationPage.failMsg('Calibration failed', r);
+            },
+            err: '',
+          }],
+          terminal: true,
+          // The app zeroes joint_offset_json on success, and restarts motion only on code 0.
+          after: async () => {
+            await this.cb.setConfig('joint_offset_json', `{"motor":${zeros(35)}}`);
+            if (code === 0) await this.r1OpenMotion();
+          },
+        },
+      ],
+    };
+  }
+
+  /** Limbs the app lists for this body variant (indices into R1_LIMBS). */
+  private r1LimbChoices(): number[] {
+    const t = this.r1Type();
+    return t === 2 ? [0, 1, 2, 3] : t === 3 || t === 4 ? [0, 1, 4, 5] : [0, 1, 2, 3, 4, 5];
+  }
+
+  private r1LimbFlow(li: number): Flow {
+    const t = this.r1Type();
+    const limb = R1_LIMBS[li];
+    const sfx = t === 3 ? '_a5' : t === 4 ? '_a7' : '';
+    const limbImg = (() => {
+      switch (li) {
+        case 0: return `ic_r1_arm_left${sfx || (t === 2 ? '' : '_26')}`;
+        case 1: return `ic_r1_arm_right${sfx || (t === 2 ? '' : '_26')}`;
+        case 2: return t === 2 ? 'ic_r1_leg_left' : 'ic_r1_leg_left_26';
+        case 3: return t === 2 ? 'ic_r1_leg_right' : 'ic_r1_leg_right_26';
+        case 4: return `ic_r1_waist${sfx}`;
+        default: return `ic_r1_head${sfx}`;
+      }
+    })();
+    const firstImg = t === 3 ? 'body_r1_a5_1' : t === 4 ? 'body_r1_a7_1' : 'ic_limb_body_r1';
+    const waist = li === 4;
+    const mask = limb.joints.reduce((m, j) => m + 2 ** j, 0);
+    let code = -1;
+    return {
+      title: `Limb Calibration · ${limb.name}`,
+      successDesc: '',
+      panels: [
+        {
+          label: 'Step One', tip: 'Place robot as the picture shows', image: `/calib/r1/${firstImg}.webp`,
+          text: waist
+            ? 'Before calibration, ensure the device is properly hung on the attached bracket and insert the limit ' +
+              'pin into the waist calibration hole. Click "Initialize" to enter the calibration waiting state.'
+            : t === 3 || t === 4
+              ? 'Before calibration, please ensure that the equipment is securely fixed and there are no obstacles ' +
+                'around. Click Initialize to enter the calibration-ready state.'
+              : 'Please ensure that the device is properly suspended on the attached bracket before calibration. ' +
+                'Click "Initialize" to enter the calibration waiting state.',
+          button: 'Initialization',
+          cmds: [this.r1Release(), this.r1ZeroTorque()],
+        },
+        {
+          label: 'Step Two', tip: 'Place robot as the picture shows', image: `/calib/r1/${limbImg}.webp`,
+          text: waist
+            ? 'Facing the robot, rotate the waist joint counterclockwise to the limit position as shown in the ' +
+              'highlighted part of the figure.'
+            : 'Facing the robot, place the highlighted parts to the limit positions of each motor as shown in the diagram.',
+          button: 'Calibrate',
+          cmds: [{
+            run: async () => {
+              const r = await this.r1ScriptCode(`basic_motorcali_partmotorcali.sh ${mask}`, R1_LONG_MS);
+              code = r.code;
+              return r.code === 0 || r.code === 255 || CalibrationPage.failMsg('Calibration failed', r);
+            },
+            err: '',
+          }],
+          terminal: true,
+          after: async () => { if (code === 0) await this.r1OpenMotion(); },
+        },
+      ],
+    };
+  }
+
+  private r1ImuFlow(): Flow {
+    return {
+      title: 'IMU Calibration',
+      successDesc: '',
+      panels: [{
+        label: '',
+        image: '/calib/r1/ic_imu_r1.webp',
+        text:
+          'Place robot in a vertical suspension or seated position on a horizontal surface, ensuring that the ' +
+          'upper body is precisely horizontal (you can use a spirit level placed on the shoulders) and keep it ' +
+          'still, avoiding any vibrations.',
+        button: 'Initialization',
+        confirm: 'Please check if the pose is right.',
+        liveImu: true,
+        cmds: [
+          this.r1Release(),
+          this.r1ZeroTorque(),
+          {
+            run: async () => {
+              const r = await this.r1ScriptCode('demarcate_imucalibration.sh', R1_LONG_MS);
+              return r.code === 0 || CalibrationPage.failMsg('IMU calibration failed', r);
+            },
+            err: '',
+          },
+        ],
+        terminal: true,
+        // The app's resetOffset(): zero both IMU offset configs, then restart motion. The app sends two
+        // values here, which R1 1.4.2's basic_service rejects ("offset JSON parse error: size error!,
+        // json:2,target:3"); three zeros, as the app's own IMU Offset page sends, are accepted.
+        after: async () => {
+          await this.cb.setConfig('secondaryimu_offset_json', `{"secondaryimu":${zeros(3)}}`);
+          await this.cb.setConfig('imu_offset_json', `{"imu":${zeros(3)}}`);
+          await this.r1OpenMotion();
+        },
+      }],
+    };
+  }
+
   // ── Screens ───────────────────────────────────────────────────────
 
   private renderMenu(): void {
+    this.stopLive();
     this.content.innerHTML = '';
 
     const warn = document.createElement('div');
     warn.className = 'calib-warn';
-    warn.textContent = ASK;
+    warn.textContent = this.isR1 ? R1_ASK : ASK;
     this.content.appendChild(warn);
 
     const grid = document.createElement('div');
     grid.className = 'calib-menu';
 
-    grid.appendChild(this.menuCard(
-      'Body Calibration',
-      'Zero the leg joints. Needs the physical calibration ruler.',
-      '/calib/leg_standard_1.png',
-      () => this.startFlow('leg'),
-    ));
-    grid.appendChild(this.menuCard(
-      'IMU Calibration',
-      'Correct the IMU mounting offset so the robot reads level.',
-      '/calib/ic_imu_dog.png',
-      () => this.startFlow('imu'),
-    ));
-    grid.appendChild(this.menuCard(
-      'Payload Configuration',
-      'Mass, centre of mass and inertia of an added payload, for motion control.',
-      '/calib/ic_load_dog.png',
-      () => { if (this.cb.isConnected()) void this.renderPayload(); },
-    ));
+    if (this.isR1) {
+      const t = this.r1Type();
+      const key = t === 2 ? '20' : t === 3 ? 'a5' : t === 4 ? 'a7' : '26';
+      const info = document.createElement('div');
+      info.className = 'calib-type';
+      info.textContent = this.r1TypeLabel();
+      this.content.appendChild(info);
+      grid.appendChild(this.menuCard(
+        'Body Calibration',
+        'Zero every joint at its limit position, with an assisted move or by hand.',
+        `/calib/r1/body_r1_${key}_1.webp`,
+        () => this.startFlow(this.r1BodyFlow()),
+      ));
+      grid.appendChild(this.menuCard(
+        'Limb Calibration',
+        'Recalibrate one arm, leg, the waist or the head.',
+        `/calib/r1/${t === 3 ? 'body_r1_a5_1' : t === 4 ? 'body_r1_a7_1' : 'ic_limb_body_r1'}.webp`,
+        () => { if (this.cb.isConnected()) this.renderLimbPicker(); },
+      ));
+      // The app hides the IMU section on R1A bodies (mode_machine 3 / 4).
+      if (t !== 3 && t !== 4) {
+        grid.appendChild(this.menuCard(
+          'IMU Calibration',
+          'Zero the Body and Crotch IMUs with the upper body level.',
+          '/calib/r1/ic_imu_r1.webp',
+          () => this.startFlow(this.r1ImuFlow()),
+        ));
+      }
+    } else {
+      grid.appendChild(this.menuCard(
+        'Body Calibration',
+        'Zero the leg joints. Needs the physical calibration ruler.',
+        '/calib/leg_standard_1.png',
+        () => this.startFlow({ title: 'Body Calibration', panels: this.legPanels(), successDesc: GO2_POWER_CYCLE('') }),
+      ));
+      grid.appendChild(this.menuCard(
+        'IMU Calibration',
+        'Correct the IMU mounting offset so the robot reads level.',
+        '/calib/ic_imu_dog.png',
+        () => this.startFlow({ title: 'IMU Calibration', panels: this.imuPanels(), successDesc: GO2_POWER_CYCLE('IMU ') }),
+      ));
+      grid.appendChild(this.menuCard(
+        'Payload Configuration',
+        'Mass, centre of mass and inertia of an added payload, for motion control.',
+        '/calib/ic_load_dog.png',
+        () => { if (this.cb.isConnected()) void this.renderPayload(); },
+      ));
+    }
 
     this.content.appendChild(grid);
   }
@@ -291,21 +620,8 @@ export class CalibrationPage {
     return card;
   }
 
-  private startFlow(kind: FlowKind): void {
-    if (!this.cb.isConnected()) {
-      this.renderMenu();
-      return;
-    }
-    const panels = kind === 'leg' ? this.legPanels() : this.imuPanels();
-    this.renderPanel(kind, panels, 0);
-  }
-
-  private renderPanel(kind: FlowKind, panels: Panel[], index: number): void {
-    const panel = panels[index];
-    this.content.innerHTML = '';
-
-    const flowTitle = kind === 'leg' ? 'Body Calibration' : 'IMU Calibration';
-
+  /** Flow bar: back to the menu, the flow title and an optional step chip. */
+  private flowBar(title: string, chip?: string): { bar: HTMLElement; back: HTMLButtonElement } {
     const bar = document.createElement('div');
     bar.className = 'calib-flow-bar';
     const back = document.createElement('button');
@@ -315,14 +631,55 @@ export class CalibrationPage {
     bar.appendChild(back);
     const ft = document.createElement('span');
     ft.className = 'calib-flow-title';
-    ft.textContent = flowTitle;
+    ft.textContent = title;
     bar.appendChild(ft);
-    if (panel.label) {
-      const chip = document.createElement('span');
-      chip.className = 'calib-step-chip';
-      chip.textContent = panel.label;
-      bar.appendChild(chip);
+    if (chip) {
+      const c = document.createElement('span');
+      c.className = 'calib-step-chip';
+      c.textContent = chip;
+      bar.appendChild(c);
     }
+    return { bar, back };
+  }
+
+  /** R1 Limb Calibration: pick the limb first, as the app's list popup does. */
+  private renderLimbPicker(): void {
+    this.stopLive();
+    this.content.innerHTML = '';
+    this.content.appendChild(this.flowBar('Limb Calibration').bar);
+    const card = document.createElement('div');
+    card.className = 'calib-panel';
+    const text = document.createElement('div');
+    text.className = 'calib-text';
+    text.textContent = 'Choose the part to calibrate.';
+    card.appendChild(text);
+    const list = document.createElement('div');
+    list.className = 'calib-limb-list';
+    for (const li of this.r1LimbChoices()) {
+      const b = document.createElement('button');
+      b.className = 'calib-limb-btn';
+      b.textContent = R1_LIMBS[li].name;
+      b.addEventListener('click', () => this.startFlow(this.r1LimbFlow(li)));
+      list.appendChild(b);
+    }
+    card.appendChild(list);
+    this.content.appendChild(card);
+  }
+
+  private startFlow(flow: Flow): void {
+    if (!this.cb.isConnected()) {
+      this.renderMenu();
+      return;
+    }
+    this.renderPanel(flow, 0);
+  }
+
+  private renderPanel(flow: Flow, index: number): void {
+    const panel = flow.panels[index];
+    this.stopLive();
+    this.content.innerHTML = '';
+
+    const { bar, back } = this.flowBar(flow.title, panel.label || undefined);
     this.content.appendChild(bar);
 
     const card = document.createElement('div');
@@ -341,6 +698,8 @@ export class CalibrationPage {
     img.alt = '';
     card.appendChild(img);
 
+    if (panel.liveImu) card.appendChild(this.liveImuBox());
+
     const text = document.createElement('div');
     text.className = 'calib-text';
     text.textContent = panel.text;
@@ -355,7 +714,17 @@ export class CalibrationPage {
     btn.textContent = panel.button;
     card.appendChild(btn);
 
-    // Pose check (the app's confirm dialog), shown in the page instead of a
+    let secondary: HTMLButtonElement | null = null;
+    if (panel.secondary) {
+      const s = panel.secondary;
+      secondary = document.createElement('button');
+      secondary.className = 'calib-secondary-btn';
+      secondary.textContent = s.button;
+      secondary.addEventListener('click', () => this.renderPanel(flow, s.next));
+      card.appendChild(secondary);
+    }
+
+    // Pose / safety check (the app's confirm dialog), shown in the page instead of a
     // browser dialog: the first press shows the question, the second runs.
     let confirmed = !panel.confirm;
     const cancel = document.createElement('button');
@@ -384,12 +753,13 @@ export class CalibrationPage {
 
       // Local-only advance (no command).
       if (panel.cmds.length === 0) {
-        this.renderPanel(kind, panels, index + 1);
+        this.renderPanel(flow, index + 1);
         return;
       }
 
       btn.disabled = true;
       back.disabled = true;
+      if (secondary) secondary.disabled = true;
       status.className = 'calib-status running';
       status.textContent = 'Working…';
 
@@ -398,6 +768,7 @@ export class CalibrationPage {
       if (errMsg) {
         btn.disabled = false;
         back.disabled = false;
+        if (secondary) secondary.disabled = false;
         status.className = 'calib-status error';
         status.textContent = errMsg;
         btn.textContent = 'Retry';
@@ -405,25 +776,65 @@ export class CalibrationPage {
       }
 
       if (panel.terminal) {
-        this.renderSuccess(kind);
+        if (panel.after) {
+          status.textContent = 'Finishing…';
+          try { await panel.after(); } catch { /* the app ignores these results too */ }
+        }
+        this.renderSuccess(flow);
       } else {
-        this.renderPanel(kind, panels, index + 1);
+        this.renderPanel(flow, index + 1);
       }
     });
 
     this.content.appendChild(card);
   }
 
+  /** Live Body / Crotch IMU roll-pitch-yaw, refreshed twice a second (R1 IMU page). */
+  private liveImuBox(): HTMLElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'calib-imu-live';
+    const make = (title: string) => {
+      const box = document.createElement('div');
+      box.className = 'calib-imu-box';
+      const t = document.createElement('div');
+      t.className = 'calib-imu-title';
+      t.textContent = title;
+      const v = document.createElement('div');
+      v.className = 'calib-imu-values';
+      box.appendChild(t);
+      box.appendChild(v);
+      wrap.appendChild(box);
+      return v;
+    };
+    const bodyV = make('Body IMU');
+    const crotchV = make('Crotch IMU');
+    const fmt = (r: ImuReading | null) => {
+      if (!r || r.rpy.length < 3) return 'No data';
+      const d = (x: number) => `${((x * 180) / Math.PI).toFixed(2)}°`;
+      const temp = typeof r.temp === 'number' ? `  ${r.temp}℃` : '';
+      return `Roll ${d(r.rpy[0])}  Pitch ${d(r.rpy[1])}  Yaw ${d(r.rpy[2])}${temp}`;
+    };
+    const tick = () => {
+      const s = this.cb.imu?.() ?? { body: null, crotch: null };
+      bodyV.textContent = fmt(s.body);
+      crotchV.textContent = fmt(s.crotch);
+    };
+    tick();
+    this.liveTimer = setInterval(tick, 500);
+    return wrap;
+  }
+
   /** Run commands in order; return the first failure's message, or null if all passed. */
   private async runSequence(cmds: CmdStep[]): Promise<string | null> {
     for (const c of cmds) {
-      let ok = false;
+      let res: boolean | string = false;
       try {
-        ok = await c.run();
+        res = await c.run();
       } catch {
-        ok = false;
+        res = false;
       }
-      if (!ok) return c.err;
+      if (res === true) continue;
+      return typeof res === 'string' ? res : c.err;
     }
     return null;
   }
@@ -602,7 +1013,8 @@ export class CalibrationPage {
     setBusy(false);
   }
 
-  private renderSuccess(kind: FlowKind): void {
+  private renderSuccess(flow: Flow): void {
+    this.stopLive();
     this.content.innerHTML = '';
     const box = document.createElement('div');
     box.className = 'calib-success';
@@ -617,11 +1029,12 @@ export class CalibrationPage {
     t.textContent = 'Calibration successful';
     box.appendChild(t);
 
-    const d = document.createElement('div');
-    d.className = 'calib-success-desc';
-    d.textContent =
-      `Power-cycle the robot for the ${kind === 'imu' ? 'IMU ' : ''}calibration data to take effect.`;
-    box.appendChild(d);
+    if (flow.successDesc) {
+      const d = document.createElement('div');
+      d.className = 'calib-success-desc';
+      d.textContent = flow.successDesc;
+      box.appendChild(d);
+    }
 
     const done = document.createElement('button');
     done.className = 'calib-action-btn';

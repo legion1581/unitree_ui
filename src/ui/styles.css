@@ -4434,6 +4434,7 @@ html[data-theme="light"] .unistore-svc-banner { color: #3a4a9a; }
 .calib-tip { font-size: 13px; color: #888; text-align: center; }
 .calib-img {
   width: 100%; max-width: 460px; height: auto;
+  max-height: 52vh; object-fit: contain;   /* R1 pictures are portrait */
   background: #0d0f13; border-radius: 10px; padding: 8px;
 }
 .calib-text {
@@ -4481,6 +4482,32 @@ html[data-theme="light"] .unistore-svc-banner { color: #3a4a9a; }
 .payload-btns .calib-action-btn { min-width: 140px; }
 html[data-theme="light"] .payload-input { background: #fff; color: #1a1d23; border-color: #d4d7df; }
 html[data-theme="light"] .payload-group-title { color: #444; }
+
+/* R1 calibration (Unitree Explorer parity) */
+.calib-type { font-size: 12px; color: #888; }
+.calib-secondary-btn {
+  min-width: 160px; padding: 10px 24px; border-radius: 10px;
+  border: 1px solid #6879e4; background: transparent; color: #8f9cf0;
+  font-size: 14px; font-weight: 600; cursor: pointer;
+}
+.calib-secondary-btn:hover { background: rgba(104, 121, 228, 0.12); }
+.calib-secondary-btn:disabled { opacity: 0.5; cursor: default; }
+.calib-limb-list { display: grid; grid-template-columns: repeat(2, minmax(140px, 1fr)); gap: 10px; width: 100%; max-width: 420px; }
+.calib-limb-btn {
+  padding: 12px; border-radius: 10px; border: 1px solid #333645; background: #1c1d26;
+  color: #e0e0e0; font-size: 14px; cursor: pointer;
+}
+.calib-limb-btn:hover { border-color: #6879e4; background: rgba(104, 121, 228, 0.08); }
+.calib-imu-live { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; width: 100%; }
+.calib-imu-box {
+  flex: 1 1 220px; max-width: 320px; padding: 10px 12px; border-radius: 10px;
+  background: #15161d; border: 1px solid #333645;
+}
+.calib-imu-title { font-size: 12px; font-weight: 600; color: #aab; margin-bottom: 4px; }
+.calib-imu-values { font-size: 13px; color: #e0e0e0; font-variant-numeric: tabular-nums; white-space: pre; }
+html[data-theme="light"] .calib-limb-btn,
+html[data-theme="light"] .calib-imu-box { background: #fff; border-color: #d4d7df; color: #1a1d23; }
+html[data-theme="light"] .calib-imu-values { color: #1a1d23; }
 .calib-success {
   display: flex; flex-direction: column; align-items: center; gap: 14px;
   padding: 40px 20px;
