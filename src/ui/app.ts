@@ -176,7 +176,7 @@ export class App {
   private static readonly JOYSTICK_RELEASE_TICKS = 4;
 
   // Robot fault tracking — single store, lives across reconnects; cleared on disconnect.
-  private errorStore = new ErrorStore();
+  private errorStore = new ErrorStore(() => cloudApi.connectFamily);
   private errorToastHost: ErrorToastHost | null = null;
   private errorsBadgeFloating: ErrorsBadge | null = null;
   private errorsPage: ErrorsPage | null = null;

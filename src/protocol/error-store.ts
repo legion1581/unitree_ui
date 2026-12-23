@@ -14,6 +14,7 @@
  */
 
 import { decodeError, errorKey, type DecodedError } from './errors-catalog';
+import type { RobotFamily } from '../api/unitree-cloud';
 
 export type ErrorStoreEvent =
   | { kind: 'change'; errors: DecodedError[] }
@@ -44,6 +45,9 @@ function normaliseData(data: unknown): ErrorTriple[] {
 export class ErrorStore {
   private byKey = new Map<string, DecodedError>();
   private listeners = new Set<Listener>();
+
+  /** `family` picks the label table (Go2 vs Explorer robots); read at decode time. */
+  constructor(private readonly family: () => RobotFamily | undefined = () => undefined) {}
 
   /** All currently active errors, sorted newest-first by timestamp. */
   list(): DecodedError[] {
@@ -91,7 +95,7 @@ export class ErrorStore {
       // so the "appeared at" label doesn't jitter as the robot refreshes it.
       const existing = this.byKey.get(key);
       const timestamp = existing?.timestamp ?? ts;
-      next.set(key, decodeError({ timestamp, source, code }));
+      next.set(key, decodeError({ timestamp, source, code }, this.family()));
     }
     // Detect a real change before emitting (snapshot-on-snapshot is common).
     if (mapsEqual(this.byKey, next)) return;
@@ -103,7 +107,7 @@ export class ErrorStore {
     const [ts, source, code] = triple;
     const key = errorKey(source, code);
     if (this.byKey.has(key)) return;  // idempotent — guards against snapshot/add race
-    const decoded = decodeError({ timestamp: ts, source, code });
+    const decoded = decodeError({ timestamp: ts, source, code }, this.family());
     this.byKey.set(key, decoded);
     if (!fromSnapshot) {
       for (const fn of this.listeners) fn({ kind: 'added', error: decoded });
