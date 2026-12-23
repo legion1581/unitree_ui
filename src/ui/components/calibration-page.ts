@@ -125,6 +125,7 @@ const R1_LIMBS: { name: string; joints: number[] }[] = [
 ];
 
 const R1_ZERO_TORQUE = 'demarcate_zerotorque.sh';
+const R1_RELEASE_SETTLE_MS = 5000;
 const R1_TOPIC = {
   demarcate: 'rt/api/basic_demarcate/request',
   robotState: 'rt/api/robot_state/request',
@@ -343,8 +344,18 @@ export class CalibrationPage {
     return r.code === -1 ? `${what}: the robot did not answer.` : `${what} (code ${r.code}).`;
   }
 
+  /** Release motion, then wait 5 s as the app does (sendCommand delayResultTime 5000) before zero torque:
+   *  sent sooner, it lands while basic_service is reacting to the lowcmd stream stopping and fails with
+   *  "Now State error -14". */
   private r1Release(): CmdStep {
-    return { run: () => this.cb.releaseMotion(), err: 'Failed to release the motors.' };
+    return {
+      run: async () => {
+        const ok = await this.cb.releaseMotion();
+        if (ok) await new Promise((r) => setTimeout(r, R1_RELEASE_SETTLE_MS));
+        return ok;
+      },
+      err: 'Failed to release the motors.',
+    };
   }
 
   private r1ZeroTorque(): CmdStep {
