@@ -1,5 +1,5 @@
 /**
- * Go2 Calibration page — Body (joint) + IMU calibration.
+ * Go2 Calibration page — Body (joint) + IMU calibration, and Payload Configuration.
  *
  * A faithful port of the Unitree Go app v2.0.0 calibration screens
  * (`com.unitree.doggo2.ui.activity.standardLeg.StandardLegActivity` and
@@ -17,6 +17,12 @@
  * The scripts themselves live on the robot's firmware; this page only
  * drives their invocation in the app's order. Both flows require a
  * power-cycle to take effect — the success screen says so, matching the app.
+ *
+ * Payload Configuration (the app's `configSetting.LoadActivity`): mass, centre
+ * of mass and inertia of an added payload, stored by the robot's config_service
+ * as `sport_payload_json` (rt/api/config: GET_CONFIG 1002, SET_CONFIG 1001,
+ * parameter {"name","content"}; content is the JSON the app writes). Code 8202 on
+ * GET = nothing stored yet. The sport service reads it at start, so a restart applies it.
  */
 
 /** Result of a calibration command: ok, or a human message for the failure. */
@@ -26,8 +32,18 @@ export interface CalibrationCallbacks {
   releaseMotion: () => Promise<boolean>;
   /** Fire a bashrunner script line. Resolves true on code==0. */
   runScript: (scriptLine: string) => Promise<boolean>;
+  /** Read a config_service entry (GET_CONFIG). code -1 = no answer. */
+  getConfig: (name: string) => Promise<ConfigResult>;
+  /** Write a config_service entry (SET_CONFIG); content is a JSON string. */
+  setConfig: (name: string, content: string) => Promise<ConfigResult>;
   /** True while the WebRTC data channel is connected. */
   isConnected: () => boolean;
+}
+
+/** A config_service response: status code (-1 = timeout / not sent) and data. */
+export interface ConfigResult {
+  code: number;
+  data?: unknown;
 }
 
 /** One action in a step's sequence: a thunk plus the message to show if it fails. */
@@ -47,7 +63,7 @@ interface Panel {
   text: string;
   /** Button caption, e.g. "Calibrate", "Next", "Save". */
   button: string;
-  /** Confirm dialog text shown before running (IMU pose check). Optional. */
+  /** Pose-check question shown in the page before running (IMU). Optional. */
   confirm?: string;
   /** Commands to run in order when the button is pressed. Empty = local advance. */
   cmds: CmdStep[];
@@ -60,6 +76,56 @@ type FlowKind = 'leg' | 'imu';
 const ASK =
   'Calibration affects the robot’s overall motion performance. ' +
   'Do not calibrate unless you know you need to.';
+
+const PAYLOAD_NAME = 'sport_payload_json';
+const PAYLOAD_TIP =
+  'This configuration applies to the motion control when a Payload is added, ' +
+  'if there is no Payload, please keep the initial configuration.';
+
+/** One payload value: the app's LoadValueView limits and decimals. */
+interface PayloadField {
+  key: string;
+  label: string;
+  unit: string;
+  min: number;
+  max: number;
+  decimals: number;
+}
+
+const PAYLOAD_GROUPS: { title: string; fields: PayloadField[] }[] = [
+  { title: 'Mass', fields: [{ key: 'mass', label: '', unit: 'kg', min: 0, max: 12, decimals: 2 }] },
+  {
+    title: 'Center of Mass',
+    fields: ['x', 'y', 'z'].map((a) => ({ key: `com_${a}`, label: a, unit: 'm', min: -2, max: 2, decimals: 3 })),
+  },
+  {
+    title: 'Inertia',
+    fields: ['xx', 'yy', 'zz', 'xy', 'xz', 'yz'].map((a) => ({
+      key: `i_${a}`, label: a, unit: 'kg·m²', min: -3, max: 3, decimals: 4,
+    })),
+  },
+];
+
+/** Parse a GET_CONFIG response into the field values. data is the response
+ *  body (a JSON string or object) whose `content` holds the payload JSON. */
+function parsePayload(data: unknown): Record<string, number> | null {
+  try {
+    const outer = typeof data === 'string' ? JSON.parse(data) : data;
+    const c = outer && (outer as { content?: unknown }).content;
+    const p = typeof c === 'string' ? JSON.parse(c) : c;
+    if (!p || typeof p !== 'object') return null;
+    const b = p as { mass?: number; com_to_body?: number[]; com_inertial_xx_yy_zz?: number[]; com_inertial_xy_xz_yz?: number[] };
+    const v = (a: number[] | undefined, i: number) => Number(a?.[i] ?? 0);
+    return {
+      mass: Number(b.mass ?? 0),
+      com_x: v(b.com_to_body, 0), com_y: v(b.com_to_body, 1), com_z: v(b.com_to_body, 2),
+      i_xx: v(b.com_inertial_xx_yy_zz, 0), i_yy: v(b.com_inertial_xx_yy_zz, 1), i_zz: v(b.com_inertial_xx_yy_zz, 2),
+      i_xy: v(b.com_inertial_xy_xz_yz, 0), i_xz: v(b.com_inertial_xy_xz_yz, 1), i_yz: v(b.com_inertial_xy_xz_yz, 2),
+    };
+  } catch {
+    return null;
+  }
+}
 
 export class CalibrationPage {
   private container: HTMLElement;
@@ -193,6 +259,12 @@ export class CalibrationPage {
       '/calib/ic_imu_dog.png',
       () => this.startFlow('imu'),
     ));
+    grid.appendChild(this.menuCard(
+      'Payload Configuration',
+      'Mass, centre of mass and inertia of an added payload, for motion control.',
+      '/calib/ic_load_dog.png',
+      () => { if (this.cb.isConnected()) void this.renderPayload(); },
+    ));
 
     this.content.appendChild(grid);
   }
@@ -283,8 +355,32 @@ export class CalibrationPage {
     btn.textContent = panel.button;
     card.appendChild(btn);
 
+    // Pose check (the app's confirm dialog), shown in the page instead of a
+    // browser dialog: the first press shows the question, the second runs.
+    let confirmed = !panel.confirm;
+    const cancel = document.createElement('button');
+    cancel.className = 'calib-cancel-btn';
+    cancel.textContent = 'Cancel';
+    cancel.style.display = 'none';
+    card.appendChild(cancel);
+    cancel.addEventListener('click', () => {
+      confirmed = false;
+      cancel.style.display = 'none';
+      status.className = 'calib-status';
+      status.textContent = '';
+      btn.textContent = panel.button;
+    });
+
     btn.addEventListener('click', async () => {
-      if (panel.confirm && !window.confirm(panel.confirm)) return;
+      if (!confirmed) {
+        confirmed = true;
+        status.className = 'calib-status confirm';
+        status.textContent = panel.confirm!;
+        btn.textContent = 'Confirm';
+        cancel.style.display = '';
+        return;
+      }
+      cancel.style.display = 'none';
 
       // Local-only advance (no command).
       if (panel.cmds.length === 0) {
@@ -330,6 +426,180 @@ export class CalibrationPage {
       if (!ok) return c.err;
     }
     return null;
+  }
+
+  // ── Payload Configuration ─────────────────────────────────────────
+
+  private async renderPayload(): Promise<void> {
+    this.content.innerHTML = '';
+
+    const bar = document.createElement('div');
+    bar.className = 'calib-flow-bar';
+    const back = document.createElement('button');
+    back.className = 'calib-flow-back';
+    back.textContent = '‹ Calibration';
+    back.addEventListener('click', () => this.renderMenu());
+    bar.appendChild(back);
+    const ft = document.createElement('span');
+    ft.className = 'calib-flow-title';
+    ft.textContent = 'Payload Configuration';
+    bar.appendChild(ft);
+    this.content.appendChild(bar);
+
+    const warn = document.createElement('div');
+    warn.className = 'calib-warn';
+    warn.textContent = PAYLOAD_TIP;
+    this.content.appendChild(warn);
+
+    const card = document.createElement('div');
+    card.className = 'calib-panel payload-panel';
+
+    const img = document.createElement('img');
+    img.className = 'calib-img';
+    img.src = '/calib/ic_load_dog.png';
+    img.alt = '';
+    card.appendChild(img);
+
+    const inputs = new Map<string, { field: PayloadField; input: HTMLInputElement }>();
+    for (const g of PAYLOAD_GROUPS) {
+      const group = document.createElement('div');
+      group.className = 'payload-group';
+      const gt = document.createElement('div');
+      gt.className = 'payload-group-title';
+      gt.textContent = g.title;
+      group.appendChild(gt);
+      const rows = document.createElement('div');
+      rows.className = 'payload-fields';
+      for (const f of g.fields) {
+        const row = document.createElement('label');
+        row.className = 'payload-field';
+        if (f.label) {
+          const l = document.createElement('span');
+          l.className = 'payload-field-label';
+          l.textContent = f.label;
+          row.appendChild(l);
+        }
+        const input = document.createElement('input');
+        input.type = 'number';
+        input.className = 'payload-input';
+        input.min = String(f.min);
+        input.max = String(f.max);
+        input.step = String(10 ** -f.decimals);
+        input.value = (0).toFixed(f.decimals);
+        input.title = `${f.min} ~ ${f.max}`;
+        input.addEventListener('input', () => input.classList.remove('invalid'));
+        row.appendChild(input);
+        const u = document.createElement('span');
+        u.className = 'payload-field-unit';
+        u.textContent = f.unit;
+        row.appendChild(u);
+        rows.appendChild(row);
+        inputs.set(f.key, { field: f, input });
+      }
+      group.appendChild(rows);
+      card.appendChild(group);
+    }
+
+    const status = document.createElement('div');
+    status.className = 'calib-status';
+    card.appendChild(status);
+
+    const btns = document.createElement('div');
+    btns.className = 'payload-btns';
+    const resetBtn = document.createElement('button');
+    resetBtn.className = 'calib-action-btn';
+    resetBtn.textContent = 'Reset';
+    const saveBtn = document.createElement('button');
+    saveBtn.className = 'calib-action-btn';
+    saveBtn.textContent = 'Save';
+    btns.appendChild(resetBtn);
+    btns.appendChild(saveBtn);
+    card.appendChild(btns);
+    this.content.appendChild(card);
+
+    const setBusy = (busy: boolean) => {
+      resetBtn.disabled = busy;
+      saveBtn.disabled = busy;
+      back.disabled = busy;
+    };
+    const show = (vals: Record<string, number>) => {
+      for (const { field, input } of inputs.values()) {
+        input.value = (vals[field.key] ?? 0).toFixed(field.decimals);
+        input.classList.remove('invalid');
+      }
+    };
+
+    const load = async (): Promise<boolean> => {
+      const r = await this.cb.getConfig(PAYLOAD_NAME);
+      if (r.code === 8202) {
+        show({});                    // nothing stored yet: initial configuration
+        return true;
+      }
+      const vals = r.code === 0 ? parsePayload(r.data) : null;
+      if (!vals) {
+        status.className = 'calib-status error';
+        status.textContent = r.code === -1
+          ? 'The robot did not answer.'
+          : `Could not read the payload configuration (code ${r.code}).`;
+        return false;
+      }
+      show(vals);
+      return true;
+    };
+
+    const save = async () => {
+      const vals: Record<string, number> = {};
+      for (const { field, input } of inputs.values()) {
+        const v = Number(input.value);
+        if (input.value.trim() === '' || !Number.isFinite(v) || v < field.min || v > field.max) {
+          input.classList.add('invalid');
+          input.focus();
+          status.className = 'calib-status error';
+          status.textContent = `Enter a value from ${field.min} to ${field.max}.`;
+          return;
+        }
+        vals[field.key] = Number(v.toFixed(field.decimals));
+      }
+      // Same text the app writes (Gson floats: always a decimal point, e.g. 0.0).
+      const f = (n: number) => (Number.isInteger(n) ? n.toFixed(1) : String(n));
+      const arr = (...n: number[]) => `[${n.map(f).join(',')}]`;
+      const content =
+        `{"mass":${f(vals.mass)},"com_to_body":${arr(vals.com_x, vals.com_y, vals.com_z)},` +
+        `"com_inertial_xx_yy_zz":${arr(vals.i_xx, vals.i_yy, vals.i_zz)},` +
+        `"com_inertial_xy_xz_yz":${arr(vals.i_xy, vals.i_xz, vals.i_yz)}}`;
+      setBusy(true);
+      status.className = 'calib-status running';
+      status.textContent = 'Saving…';
+      const r = await this.cb.setConfig(PAYLOAD_NAME, content);
+      if (r.code !== 0) {
+        setBusy(false);
+        status.className = 'calib-status error';
+        status.textContent = r.code === -1 ? 'Execution Failed (no answer).' : `Execution Failed (code ${r.code}).`;
+        return;
+      }
+      const ok = await load();      // re-read what the robot stored, as the app does
+      setBusy(false);
+      if (ok) {
+        status.className = 'calib-status confirm';
+        status.textContent = 'Saved. Please restart the robot dog to apply the configuration.';
+      }
+    };
+
+    // App parity: Reset zeroes every field and saves straight away.
+    resetBtn.addEventListener('click', () => {
+      show({});
+      void save();
+    });
+    saveBtn.addEventListener('click', () => void save());
+
+    setBusy(true);
+    status.className = 'calib-status running';
+    status.textContent = 'Loading…';
+    if (await load()) {
+      status.className = 'calib-status';
+      status.textContent = '';
+    }
+    setBusy(false);
   }
 
   private renderSuccess(kind: FlowKind): void {

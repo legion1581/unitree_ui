@@ -146,7 +146,7 @@ export class App {
    *  (calibration drives bashrunner + motion_switcher steps sequentially and
    *  needs each step's success before firing the next). Resolved from
    *  logResponse, which sees every response before the per-topic handlers. */
-  private reqAwaits: Map<number, (code: number) => void> = new Map();
+  private reqAwaits: Map<number, (code: number, data: unknown) => void> = new Map();
   private accountPage: AccountPage | null = null;
   private serviceEntries: ServiceEntry[] = [];
   private serviceReportTimer: ReturnType<typeof setInterval> | null = null;
@@ -790,6 +790,8 @@ export class App {
       onBack: () => this.showSettingsScreen(),
       releaseMotion: () => this.releaseMotionAwait(),
       runScript: (line: string) => this.runBashScriptAwait(line),
+      getConfig: (name: string) => this.configRequestAwait(1002, { name }),
+      setConfig: (name: string, content: string) => this.configRequestAwait(1001, { name, content }),
       isConnected: () => !!this.dataHandler,
     });
   }
@@ -1461,17 +1463,31 @@ export class App {
    *  false on any error code, a missing id, or a 20 s timeout. Used by the
    *  calibration flow to sequence steps. */
   private awaitRequest(id: number | undefined): Promise<boolean> {
-    if (id === undefined) return Promise.resolve(false);
-    return new Promise<boolean>((resolve) => {
+    return this.awaitResponse(id).then((r) => r.code === 0);
+  }
+
+  /** Await a single request's response by id and hand back its status code
+   *  and data. code is -1 for a missing id or a 20 s timeout. */
+  private awaitResponse(id: number | undefined): Promise<{ code: number; data?: unknown }> {
+    if (id === undefined) return Promise.resolve({ code: -1 });
+    return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.reqAwaits.delete(id);
-        resolve(false);
+        resolve({ code: -1 });
       }, 20000);
-      this.reqAwaits.set(id, (code) => {
+      this.reqAwaits.set(id, (code, data) => {
         clearTimeout(timer);
-        resolve(code === 0);
+        resolve({ code, data });
       });
     });
+  }
+
+  /** Robot config_service request (rt/api/config: 1001 SET_CONFIG, 1002 GET_CONFIG),
+   *  as the Go app's payload page sends it. */
+  private configRequestAwait(apiId: number, param: Record<string, string>): Promise<{ code: number; data?: unknown }> {
+    const id = this.publishRequestLogged(RTC_TOPIC.CONFIG, apiId, JSON.stringify(param),
+      { label: `config/${apiId === 1001 ? 'set' : 'get'} ${param.name}` });
+    return this.awaitResponse(id);
   }
 
   /** Fire a bashrunner script and resolve once the robot answers (code==0). */
@@ -1530,7 +1546,7 @@ export class App {
     if (respId !== undefined && this.reqAwaits.has(respId)) {
       const resolve = this.reqAwaits.get(respId)!;
       this.reqAwaits.delete(respId);
-      resolve(code ?? -1);
+      resolve(code ?? -1, d?.data);
     }
     const niceLabel = topic.replace(/^rt\/api\//, '').replace(/\/response$/, '');
     const status = code === 0 ? 'OK ' : 'ERR';
