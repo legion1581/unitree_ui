@@ -800,7 +800,8 @@ export class App {
     this.errorsBadgeFloating?.setVisible(true);
 
     this.calibrationPage = new CalibrationPage(this.root, {
-      family: cloudApi.connectFamily === 'R1' ? 'R1' : cloudApi.connectFamily === 'G1' ? 'G1' : 'Go2',
+      family: cloudApi.connectFamily === 'R1' ? 'R1' : cloudApi.connectFamily === 'G1' ? 'G1'
+        : cloudApi.connectFamily === 'As2' ? 'As2' : 'Go2',
       onBack: () => this.showSettingsScreen(),
       releaseMotion: () => this.releaseMotionAwait(),
       runScript: (line: string) => this.runBashScriptAwait(line),
@@ -814,7 +815,10 @@ export class App {
         this.awaitResponse(this.publishRequestLogged(topic, apiId, JSON.stringify(param),
           { label: `${topic.replace(/^rt\/api\//, '').replace(/\/request$/, '')} ${apiId}` }), timeoutMs),
       machineType: () => (cloudApi.connectFamily === 'G1' ? this.g1ModeMachine : this.r1ModeMachine),
-      imu: () => ({ body: this.r1SecondaryImu, crotch: this.r1LowImu }),
+      // As2 has one IMU (lowstate imu_state), shown as the app's "Body IMU".
+      imu: () => (cloudApi.connectFamily === 'As2'
+        ? { body: this.r1LowImu, crotch: null }
+        : { body: this.r1SecondaryImu, crotch: this.r1LowImu }),
     });
   }
 
@@ -837,6 +841,7 @@ export class App {
       onInputSourceSelect: (id: string | null) => this.setActiveInputSource(id),
       // Go2 leg + IMU calibration (Unitree Go app parity). Quadruped only.
       onOpenCalibration: cloudApi.connectFamily === 'Go2' || cloudApi.connectFamily === 'R1' || cloudApi.connectFamily === 'G1'
+        || cloudApi.connectFamily === 'As2'
         ? () => this.showCalibrationScreen() : undefined,
       // H2 has no audiohub service over WebRTC (requests time out), so no
       // Audio Player there.
@@ -1754,7 +1759,7 @@ export class App {
     if (cloudApi.connectFamily === 'R1') {
       if (typeof d.mode_machine === 'number') this.r1ModeMachine = d.mode_machine;
     }
-    if ((cloudApi.connectFamily === 'R1' || cloudApi.connectFamily === 'G1') && d.imu_state?.rpy) {
+    if ((cloudApi.connectFamily === 'R1' || cloudApi.connectFamily === 'G1' || cloudApi.connectFamily === 'As2') && d.imu_state?.rpy) {
       this.r1LowImu = { rpy: d.imu_state.rpy, temp: d.imu_state.temperature };
     }
 
