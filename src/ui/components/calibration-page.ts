@@ -243,6 +243,115 @@ function parsePayload(data: unknown): Record<string, number> | null {
   }
 }
 
+/* ------------------------------------------------------------------ *
+ * Offset + Greet-Stability configuration (Go2).
+ *
+ * Both are faithful ports of the Go app v2.0.0 screens
+ * `configSetting.OffsetActivity` and `configSetting.StabilityActivity`.
+ * Each is a flat config_service entry read/written over rt/api/config
+ * (GET_CONFIG 1002, SET_CONFIG 1001) exactly like Payload Configuration:
+ *   - Offset   → name "sport_drift_json",   bean {run_vx,run_vy,run_vyaw,
+ *                tau_z,walk_vx,walk_vy,walk_vyaw} (floats)
+ *   - Stability→ name "greeting_gear_json",  bean {value} (integer gear)
+ * Reset zeroes every field and saves straight away, as the app does.
+ * ------------------------------------------------------------------ */
+
+interface ConfigField {
+  key: string;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  decimals: number;
+  unit?: string;
+}
+
+interface ConfigFormSpec {
+  title: string;
+  icon: string;
+  warn: string;
+  name: string;                 // config_service entry name
+  groups: { title: string; fields: ConfigField[] }[];
+  order: string[];              // key order in the written content JSON
+  intKeys?: string[];           // keys serialised as integers (no decimal point)
+  savedMsg: string;
+}
+
+/** Gson-style number text: integers written as ints are plain, every other
+ *  value keeps a decimal point (0 → "0.0"), matching the app's writes. */
+export function cfgNumText(n: number, asInt: boolean): string {
+  if (asInt) return String(Math.round(n));
+  return Number.isInteger(n) ? n.toFixed(1) : String(n);
+}
+
+/** Pull a flat {key:number} map out of a GET_CONFIG response whose `content`
+ *  holds the bean JSON. Missing keys read back as 0. */
+export function parseFlatConfig(data: unknown, keys: string[]): Record<string, number> | null {
+  try {
+    const outer = typeof data === 'string' ? JSON.parse(data) : data;
+    const c = outer && (outer as { content?: unknown }).content;
+    const p = typeof c === 'string' ? JSON.parse(c) : c;
+    if (!p || typeof p !== 'object') return null;
+    const b = p as Record<string, unknown>;
+    const out: Record<string, number> = {};
+    for (const k of keys) out[k] = Number(b[k] ?? 0);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+export const OFFSET_SPEC: ConfigFormSpec = {
+  title: 'Offset Configuration',
+  icon: '/calib/offset_config.svg',
+  warn:
+    'This configuration modifies the offset direction in sport mode — please ' +
+    'do not set it at random. It only takes effect in regular postures.',
+  name: 'sport_drift_json',
+  groups: [
+    {
+      title: 'Walk',
+      fields: [
+        { key: 'walk_vx', label: 'Vx', min: -0.5, max: 0.5, step: 0.02, decimals: 2 },
+        { key: 'walk_vy', label: 'Vy', min: -0.5, max: 0.5, step: 0.02, decimals: 2 },
+        { key: 'walk_vyaw', label: 'Vyaw', min: -0.5, max: 0.5, step: 0.02, decimals: 2 },
+      ],
+    },
+    {
+      title: 'Run',
+      fields: [
+        { key: 'run_vx', label: 'Vx', min: -0.5, max: 0.5, step: 0.02, decimals: 2 },
+        { key: 'run_vy', label: 'Vy', min: -0.5, max: 0.5, step: 0.02, decimals: 2 },
+        { key: 'run_vyaw', label: 'Vyaw', min: -0.5, max: 0.5, step: 0.02, decimals: 2 },
+      ],
+    },
+    {
+      title: 'Base Torque',
+      fields: [{ key: 'tau_z', label: 'Tz', min: -15, max: 15, step: 1, decimals: 2 }],
+    },
+  ],
+  order: ['run_vx', 'run_vy', 'run_vyaw', 'tau_z', 'walk_vx', 'walk_vy', 'walk_vyaw'],
+  savedMsg: 'Saved.',
+};
+
+export const GREETING_SPEC: ConfigFormSpec = {
+  title: 'Greet Stability Configuration',
+  icon: '/calib/greet_stability.svg',
+  warn:
+    'Adjusts the motor power output for the greeting action. Different gears ' +
+    'change how reliably the greeting succeeds — pick the one that suits your robot.',
+  name: 'greeting_gear_json',
+  groups: [
+    {
+      title: 'Gear',
+      fields: [{ key: 'value', label: '', min: -5, max: 5, step: 1, decimals: 0 }],
+    },
+  ],
+  order: ['value'],
+  intKeys: ['value'],
+  savedMsg: 'Saved.',
+};
+
 export class CalibrationPage {
   private container: HTMLElement;
   private content: HTMLElement;
@@ -1016,6 +1125,18 @@ export class CalibrationPage {
         '/calib/ic_load_dog.png',
         () => { if (this.cb.isConnected()) void this.renderPayload(); },
       ));
+      grid.appendChild(this.menuCard(
+        'Offset Configuration',
+        'Trim residual drift in walk and run motion, and the base turning torque.',
+        OFFSET_SPEC.icon,
+        () => { if (this.cb.isConnected()) void this.renderConfigForm(OFFSET_SPEC); },
+      ));
+      grid.appendChild(this.menuCard(
+        'Greet Stability Configuration',
+        'Set the motor power gear for the greeting action.',
+        GREETING_SPEC.icon,
+        () => { if (this.cb.isConnected()) void this.renderConfigForm(GREETING_SPEC); },
+      ));
     }
 
     this.content.appendChild(grid);
@@ -1303,6 +1424,165 @@ export class CalibrationPage {
   }
 
   // ── Payload Configuration ─────────────────────────────────────────
+
+  /** Generic flat config_service form (Offset / Greet Stability), mirroring
+   *  the app's OffsetActivity / StabilityActivity: load on open, validate and
+   *  save, and re-read what the robot stored. Reset zeroes and saves. */
+  private async renderConfigForm(spec: ConfigFormSpec): Promise<void> {
+    this.content.innerHTML = '';
+    const { bar, back } = this.flowBar(spec.title);
+    this.content.appendChild(bar);
+
+    const warn = document.createElement('div');
+    warn.className = 'calib-warn';
+    warn.textContent = spec.warn;
+    this.content.appendChild(warn);
+
+    const card = document.createElement('div');
+    card.className = 'calib-panel payload-panel calib-cfg';
+
+    const inputs = new Map<string, { field: ConfigField; input: HTMLInputElement }>();
+    for (const g of spec.groups) {
+      const group = document.createElement('div');
+      group.className = 'payload-group';
+      const gt = document.createElement('div');
+      gt.className = 'payload-group-title';
+      gt.textContent = g.title;
+      group.appendChild(gt);
+      const rows = document.createElement('div');
+      rows.className = 'payload-fields';
+      for (const f of g.fields) {
+        const row = document.createElement('label');
+        row.className = 'payload-field';
+        if (f.label) {
+          const l = document.createElement('span');
+          l.className = 'payload-field-label';
+          l.textContent = f.label;
+          row.appendChild(l);
+        }
+        const input = document.createElement('input');
+        input.type = 'number';
+        input.className = 'payload-input';
+        input.min = String(f.min);
+        input.max = String(f.max);
+        input.step = String(f.step);
+        input.value = (0).toFixed(f.decimals);
+        input.title = `${f.min} ~ ${f.max}`;
+        input.addEventListener('input', () => input.classList.remove('invalid'));
+        row.appendChild(input);
+        if (f.unit) {
+          const u = document.createElement('span');
+          u.className = 'payload-field-unit';
+          u.textContent = f.unit;
+          row.appendChild(u);
+        }
+        rows.appendChild(row);
+        inputs.set(f.key, { field: f, input });
+      }
+      group.appendChild(rows);
+      card.appendChild(group);
+    }
+
+    const status = document.createElement('div');
+    status.className = 'calib-status';
+    card.appendChild(status);
+
+    const btns = document.createElement('div');
+    btns.className = 'payload-btns';
+    const resetBtn = document.createElement('button');
+    resetBtn.className = 'calib-action-btn';
+    resetBtn.textContent = 'Reset';
+    const saveBtn = document.createElement('button');
+    saveBtn.className = 'calib-action-btn';
+    saveBtn.textContent = 'Save';
+    btns.appendChild(resetBtn);
+    btns.appendChild(saveBtn);
+    card.appendChild(btns);
+    this.content.appendChild(card);
+
+    const setBusy = (busy: boolean) => {
+      resetBtn.disabled = busy;
+      saveBtn.disabled = busy;
+      back.disabled = busy;
+    };
+    const show = (vals: Record<string, number>) => {
+      for (const { field, input } of inputs.values()) {
+        input.value = (vals[field.key] ?? 0).toFixed(field.decimals);
+        input.classList.remove('invalid');
+      }
+    };
+
+    const load = async (): Promise<boolean> => {
+      const r = await this.cb.getConfig(spec.name);
+      if (r.code === 8202) {            // nothing stored yet: initial configuration
+        show({});
+        return true;
+      }
+      const vals = r.code === 0 ? parseFlatConfig(r.data, spec.order) : null;
+      if (!vals) {
+        status.className = 'calib-status error';
+        status.textContent = r.code === -1
+          ? 'The robot did not answer.'
+          : `Could not read the configuration (code ${r.code}).`;
+        return false;
+      }
+      show(vals);
+      return true;
+    };
+
+    const save = async () => {
+      const vals: Record<string, number> = {};
+      for (const { field, input } of inputs.values()) {
+        const v = Number(input.value);
+        if (input.value.trim() === '' || !Number.isFinite(v) || v < field.min || v > field.max) {
+          input.classList.add('invalid');
+          input.focus();
+          status.className = 'calib-status error';
+          status.textContent = `Enter a value from ${field.min} to ${field.max}.`;
+          return;
+        }
+        vals[field.key] = Number(v.toFixed(field.decimals));
+      }
+      const content =
+        '{' +
+        spec.order
+          .map((k) => `"${k}":${cfgNumText(vals[k] ?? 0, spec.intKeys?.includes(k) ?? false)}`)
+          .join(',') +
+        '}';
+      setBusy(true);
+      status.className = 'calib-status running';
+      status.textContent = 'Saving…';
+      const r = await this.cb.setConfig(spec.name, content);
+      if (r.code !== 0) {
+        setBusy(false);
+        status.className = 'calib-status error';
+        status.textContent = r.code === -1 ? 'Execution Failed (no answer).' : `Execution Failed (code ${r.code}).`;
+        return;
+      }
+      const ok = await load();          // re-read what the robot stored, as the app does
+      setBusy(false);
+      if (ok) {
+        status.className = 'calib-status confirm';
+        status.textContent = spec.savedMsg;
+      }
+    };
+
+    // App parity: Reset zeroes every field and saves straight away.
+    resetBtn.addEventListener('click', () => {
+      show({});
+      void save();
+    });
+    saveBtn.addEventListener('click', () => void save());
+
+    setBusy(true);
+    status.className = 'calib-status running';
+    status.textContent = 'Loading…';
+    if (await load()) {
+      status.className = 'calib-status';
+      status.textContent = '';
+    }
+    setBusy(false);
+  }
 
   private async renderPayload(): Promise<void> {
     this.content.innerHTML = '';

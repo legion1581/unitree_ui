@@ -4480,6 +4480,8 @@ html[data-theme="light"] .unistore-svc-banner { color: #3a4a9a; }
 .payload-field-unit { font-size: 12px; color: #888; white-space: nowrap; }
 .payload-btns { display: flex; gap: 16px; }
 .payload-btns .calib-action-btn { min-width: 140px; }
+.calib-cfg .payload-field-label { width: auto; min-width: 38px; }
+.calib-card img[src$=".svg"] { padding: 12px; }
 html[data-theme="light"] .payload-input { background: #fff; color: #1a1d23; border-color: #d4d7df; }
 html[data-theme="light"] .payload-group-title { color: #444; }
 
