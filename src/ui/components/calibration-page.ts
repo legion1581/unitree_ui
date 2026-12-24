@@ -24,6 +24,12 @@
  * parameter {"name","content"}; content is the JSON the app writes). Code 8202 on
  * GET = nothing stored yet. The sport service reads it at start, so a restart applies it.
  *
+ * G1 (Unitree Explorer 2.3.0, `com.unitree.g1.ui.standard`, firmware >= 1.4.6): Full-Body calibration
+ * (StandardAutoMotorActivity + BodyAutoViewModel), Limb-Specific calibration (LimbActivity) and IMU
+ * calibration (StandardImuActivity + ImuModel). Same robot-side scripts as R1; the joint masks use G1's
+ * slot numbering (23-DOF vs 29-DOF from lowstate mode_machine), and body / limb success zeroes
+ * joint_offset_json (35 values) before reopening ai_sport. Pictures in `public/calib/g1/`.
+ *
  * R1 (Unitree Explorer 2.3.0, `com.unitree.r1.ui.standard`): Body calibration
  * (R1StandardMotorActivity + BodyAutoViewModel), Limb calibration (R1LimbActivity)
  * and IMU calibration (R1StandardImuActivity + R1ImuModel), with the app's per-body
@@ -47,7 +53,7 @@ export interface ImuReading {
 /** Result of a calibration command: ok, or a human message for the failure. */
 export interface CalibrationCallbacks {
   /** Which robot's calibration to show. Default Go2. */
-  family?: 'Go2' | 'R1';
+  family?: 'Go2' | 'R1' | 'G1';
   onBack: () => void;
   /** Fire motion_switcher RELEASE_MOTION (api_id 1003). Resolves true on code==0. */
   releaseMotion: () => Promise<boolean>;
@@ -122,6 +128,15 @@ const R1_LIMBS: { name: string; joints: number[] }[] = [
   { name: 'Right Leg', joints: [6, 7, 8, 9, 10, 11] },
   { name: 'Waist', joints: [12, 13, 14] },
   { name: 'Head_PITCH', joints: [29] },
+];
+
+/** G1 limbs in the app's limb list order, with their 23-DOF and 29-DOF joints (G1LimbConfig / LimbActivity). */
+const G1_LIMBS: { name: string; img: string; j23: number[]; j29: number[] }[] = [
+  { name: 'Left Arm', img: 'arm_left', j23: [15, 16, 17, 18, 19], j29: [15, 16, 17, 18, 19, 20, 21] },
+  { name: 'Right Arm', img: 'arm_right', j23: [22, 23, 24, 25, 26], j29: [22, 23, 24, 25, 26, 27, 28] },
+  { name: 'Left Leg', img: 'leg_left', j23: [0, 1, 2, 3, 4, 5], j29: [0, 1, 2, 3, 4, 5] },
+  { name: 'Right Leg', img: 'leg_right', j23: [6, 7, 8, 9, 10, 11], j29: [6, 7, 8, 9, 10, 11] },
+  { name: 'Waist', img: 'waist', j23: [12], j29: [12, 13, 14] },
 ];
 
 const R1_ZERO_TORQUE = 'demarcate_zerotorque.sh';
@@ -243,6 +258,10 @@ export class CalibrationPage {
 
   private get isR1(): boolean {
     return this.cb.family === 'R1';
+  }
+
+  private get isG1(): boolean {
+    return this.cb.family === 'G1';
   }
 
   // ── Flow definitions ──────────────────────────────────────────────
@@ -543,6 +562,126 @@ export class CalibrationPage {
     };
   }
 
+
+  // ── G1 flows (Unitree Explorer 2.3.0, com.unitree.g1.ui.standard, firmware >= 1.4.6) ──
+
+  /** 23-DOF unless lowstate mode_machine says otherwise (4 = 23-DOF, 5 / 6 = 29-DOF); the app defaults to 23. */
+  private g1Is23(): boolean {
+    const t = this.cb.machineType?.() ?? null;
+    return t === null || t === 0 || t === 1 || t === 4;
+  }
+
+  private g1TypeLabel(): string {
+    const raw = this.cb.machineType?.() ?? null;
+    const name = this.g1Is23() ? '23-DOF' : '29-DOF';
+    return raw === null ? `Body type not reported yet; assuming ${name}.` : `Body type: ${name} (mode_machine ${raw}).`;
+  }
+
+  /** The app's resetJointOffset() for G1: config joint_offset_json with 35 zeros. */
+  private async g1ResetJointOffset(): Promise<void> {
+    await this.cb.setConfig('joint_offset_json', `{"motor":${zeros(35)}}`);
+  }
+
+  private g1BodyFlow(): Flow {
+    const img = (n: number) => `/calib/g1/body_g1_${n}.webp`;
+    const calibrate = (): CmdStep => ({
+      run: async () => {
+        const r = await this.r1ScriptCode('basic_motorcali_motorcali.sh', R1_LONG_MS);
+        return r.code === 0 || CalibrationPage.failMsg('Calibration failed', r);
+      },
+      err: '',
+    });
+    const after = async () => { await this.g1ResetJointOffset(); await this.r1OpenMotion(); };
+    return {
+      title: 'Full-Body Calibration',
+      successDesc: R1_OFFSET_RESET,
+      panels: [
+        {
+          label: 'Step One', image: img(1), button: 'Next step',
+          text: 'Before calibration, ensure the device is properly suspended. Click Next to proceed to the ready ' +
+            'state for calibration.',
+          cmds: [this.r1Release(), this.r1ZeroTorque()],
+        },
+        {
+          label: 'Step Two', image: img(2), button: 'Assisted Calibration',
+          text: 'For 29-DoF: secure waist block. Click Auto-Move to Calibrate. The device will automatically rotate ' +
+            'to the calibration position. For dexterous hand devices, use manual calibration to prevent damage.',
+          confirm: 'The device will now auto-move to its calibration limit position; please stand clear.',
+          secondary: { button: 'Manual Calibration', next: 3 },
+          cmds: [{
+            run: async () => {
+              const r = await this.r1Request(R1_TOPIC.demarcate, 1001, { mode: 'auxiliarycali', data: '0' }, R1_LONG_MS);
+              return r.code === 0 || CalibrationPage.failMsg('Assisted calibration failed', r);
+            },
+            err: '',
+          }],
+        },
+        {
+          label: 'Step Three', image: img(3), button: 'Calibrate',
+          text: 'Manually roll thighs to the calibration pose. Confirm all joints match the diagram and click ' +
+            'Calibrate to finish.',
+          cmds: [calibrate()], terminal: true, after,
+        },
+        {
+          label: 'Step Three', image: img(3), button: 'Calibrate',
+          text: 'Face the robot and rotate the waist joint counterclockwise to its limit, while all other joints are ' +
+            'engaged to their limits with the legs and arms reaching symmetrical limits. Click Calibrate to finish.',
+          cmds: [calibrate()], terminal: true, after,
+        },
+      ],
+    };
+  }
+
+  private g1LimbFlow(li: number): Flow {
+    const is23 = this.g1Is23();
+    const limb = G1_LIMBS[li];
+    const joints = is23 ? limb.j23 : limb.j29;
+    const mask = joints.reduce((m, j) => m + 2 ** j, 0);
+    const text = li <= 1
+      ? 'Position the robotic arm to the mechanical limit according to the highlighted section in the figure, ' +
+        'oriented toward the robot.'
+      : li <= 3
+        ? 'Position the leg joints to their mechanical limits as indicated in the highlighted section of the figure, ' +
+          'oriented toward the machine.'
+        : is23
+          ? 'Rotate the waist Z-axis motor counterclockwise to the mechanical limit, oriented toward the machine, ' +
+            'as shown in the highlighted section of the figure.'
+          : 'Securely lock the waist fixation component, then rotate the waist Z-axis motor counterclockwise to the ' +
+            'mechanical limit, oriented toward the machine, as shown in the highlighted section of the figure.';
+    return {
+      title: `Limb-Specific Calibration · ${limb.name}`,
+      successDesc: R1_OFFSET_RESET,
+      panels: [
+        {
+          label: 'Step One', tip: 'Place robot as the picture shows', image: '/calib/g1/ic_limb_body.webp',
+          text: 'Make sure the device is suspended properly and click Initialize to enter zero torque.',
+          button: 'Initialization',
+          cmds: [this.r1Release(), this.r1ZeroTorque()],
+        },
+        {
+          label: 'Step Two', tip: 'Place robot as the picture shows',
+          image: `/calib/g1/ic_${is23 ? 23 : 29}_${limb.img}.webp`,
+          text, button: 'Calibrate',
+          cmds: [{
+            run: async () => {
+              const r = await this.r1ScriptCode(`basic_motorcali_partmotorcali.sh ${mask}`, R1_LONG_MS);
+              return r.code === 0 || CalibrationPage.failMsg('Calibration failed', r);
+            },
+            err: '',
+          }],
+          terminal: true,
+          after: async () => { await this.g1ResetJointOffset(); await this.r1OpenMotion(); },
+        },
+      ],
+    };
+  }
+
+  private g1ImuFlow(): Flow {
+    const flow = this.r1ImuFlow();
+    flow.panels[0].image = '/calib/g1/ic_imu_g1.webp';
+    return flow;
+  }
+
   // ── Screens ───────────────────────────────────────────────────────
 
   private renderMenu(): void {
@@ -551,13 +690,36 @@ export class CalibrationPage {
 
     const warn = document.createElement('div');
     warn.className = 'calib-warn';
-    warn.textContent = this.isR1 ? R1_ASK : ASK;
+    warn.textContent = this.isR1 || this.isG1 ? R1_ASK : ASK;
     this.content.appendChild(warn);
 
     const grid = document.createElement('div');
     grid.className = 'calib-menu';
 
-    if (this.isR1) {
+    if (this.isG1) {
+      const info = document.createElement('div');
+      info.className = 'calib-type';
+      info.textContent = this.g1TypeLabel();
+      this.content.appendChild(info);
+      grid.appendChild(this.menuCard(
+        'Full-Body Calibration',
+        'Zero every joint at its limit position, with an assisted move or by hand.',
+        '/calib/g1/body_g1_1.webp',
+        () => this.startFlow(this.g1BodyFlow()),
+      ));
+      grid.appendChild(this.menuCard(
+        'Limb-Specific Calibration',
+        'Recalibrate one arm, one leg or the waist.',
+        '/calib/g1/ic_limb_body.webp',
+        () => { if (this.cb.isConnected()) this.renderLimbPicker(); },
+      ));
+      grid.appendChild(this.menuCard(
+        'IMU Calibration',
+        'Zero the Body and Crotch IMUs with the upper body level.',
+        '/calib/g1/ic_imu_g1.webp',
+        () => this.startFlow(this.g1ImuFlow()),
+      ));
+    } else if (this.isR1) {
       const t = this.r1Type();
       const key = t === 2 ? '20' : t === 3 ? 'a5' : t === 4 ? 'a7' : '26';
       const info = document.createElement('div');
@@ -657,7 +819,7 @@ export class CalibrationPage {
   private renderLimbPicker(): void {
     this.stopLive();
     this.content.innerHTML = '';
-    this.content.appendChild(this.flowBar('Limb Calibration').bar);
+    this.content.appendChild(this.flowBar(this.isG1 ? 'Limb-Specific Calibration' : 'Limb Calibration').bar);
     const card = document.createElement('div');
     card.className = 'calib-panel';
     const text = document.createElement('div');
@@ -666,11 +828,14 @@ export class CalibrationPage {
     card.appendChild(text);
     const list = document.createElement('div');
     list.className = 'calib-limb-list';
-    for (const li of this.r1LimbChoices()) {
+    const choices = this.isG1
+      ? G1_LIMBS.map((l, li) => ({ name: l.name, flow: () => this.g1LimbFlow(li) }))
+      : this.r1LimbChoices().map((li) => ({ name: R1_LIMBS[li].name, flow: () => this.r1LimbFlow(li) }));
+    for (const c of choices) {
       const b = document.createElement('button');
       b.className = 'calib-limb-btn';
-      b.textContent = R1_LIMBS[li].name;
-      b.addEventListener('click', () => this.startFlow(this.r1LimbFlow(li)));
+      b.textContent = c.name;
+      b.addEventListener('click', () => this.startFlow(c.flow()));
       list.appendChild(b);
     }
     card.appendChild(list);

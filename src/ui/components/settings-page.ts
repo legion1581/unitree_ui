@@ -221,7 +221,7 @@ export class SettingsPage {
     if (callbacks.onInternetRemoteToggle) {
       other.appendChild(this.buildInternetRemoteSection());
     }
-    if ((isGo2 || family === 'R1') && callbacks.onOpenCalibration) {
+    if ((isGo2 || family === 'R1' || family === 'G1') && callbacks.onOpenCalibration) {
       other.appendChild(this.buildNavSection(
         'Calibration',
         isGo2
