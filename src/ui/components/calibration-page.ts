@@ -47,6 +47,12 @@
  * calibration (A2ImuActivity), opened from the app's robot info page. Same scripts as G1; the assisted move
  * is the second button on Step Two and leads to Step Three. Success zeroes joint_offset_json (motor) or both
  * IMU offsets (IMU) and asks for a restart; the app doesn't reopen motion. Pictures in `public/calib/as2/`.
+ *
+ * H2 (Unitree Explorer 2.3.0, `com.unitree.h2.ui.standard`, opened from H2InfoActivity): Limb calibration
+ * (H2LimbActivity: arms, legs, waist, Head_PITCH, Head_YAW) and IMU calibration (H2StandardImuActivity), plus
+ * Body calibration (H2StandardMotorActivity), which the consumer app only shows in factory / user-test builds.
+ * H2 is not a "basic API" robot either, so it takes the same script path as R1 (release, zero torque,
+ * motorcali / partmotorcali <mask>, imucalibration). Pictures in `public/calib/h2/`.
  */
 
 /** One IMU reading: roll / pitch / yaw in radians and temperature in °C. */
@@ -58,7 +64,7 @@ export interface ImuReading {
 /** Result of a calibration command: ok, or a human message for the failure. */
 export interface CalibrationCallbacks {
   /** Which robot's calibration to show. Default Go2. */
-  family?: 'Go2' | 'R1' | 'G1' | 'As2';
+  family?: 'Go2' | 'R1' | 'G1' | 'As2' | 'H2';
   onBack: () => void;
   /** Fire motion_switcher RELEASE_MOTION (api_id 1003). Resolves true on code==0. */
   releaseMotion: () => Promise<boolean>;
@@ -143,6 +149,25 @@ const G1_LIMBS: { name: string; img: string; j23: number[]; j29: number[] }[] = 
   { name: 'Left Leg', img: 'leg_left', j23: [0, 1, 2, 3, 4, 5], j29: [0, 1, 2, 3, 4, 5] },
   { name: 'Right Leg', img: 'leg_right', j23: [6, 7, 8, 9, 10, 11], j29: [6, 7, 8, 9, 10, 11] },
   { name: 'Waist', img: 'waist', j23: [12], j29: [12, 13, 14] },
+];
+
+/** H2 limbs in the app's list order (H2InfoActivity), their picture, Step Two text and joints (H2LimbActivity). */
+const H2_LEG_TIP =
+  'Ensure the tool is aligned with the calibration marks, as shown.\n\n' +
+  '● Align Motor 0 line with the hip calibration line.\n' +
+  '● Install the tool at Motor 1, aligning it with the mark.\n' +
+  "● Align Motor 2 with Joint 1's calibration line.\n" +
+  '● Push Knee Joint 3 forward until it locks.\n' +
+  '● Use the tool to lock Ankle Joints 4 & 5 into place.';
+const H2_ARM_TIP = 'Facing the robot, place the highlighted parts to the limit positions of each motor as shown in the diagram.';
+const H2_LIMBS: { name: string; img: string; text: string; joints: number[] }[] = [
+  { name: 'Left Arm', img: 'ic_h2_arm_left', text: H2_ARM_TIP, joints: [15, 16, 17, 18, 19, 20, 21] },
+  { name: 'Right Arm', img: 'ic_h2_arm_right', text: H2_ARM_TIP, joints: [22, 23, 24, 25, 26, 27, 28] },
+  { name: 'Left Leg', img: 'ic_h2_leg_left', text: H2_LEG_TIP, joints: [0, 1, 2, 3, 4, 5] },
+  { name: 'Right Leg', img: 'ic_h2_leg_right', text: H2_LEG_TIP, joints: [6, 7, 8, 9, 10, 11] },
+  { name: 'Waist', img: 'ic_h2_waist', text: 'Insert the tool to lock the waist, then calibrate, as shown', joints: [12, 13, 14] },
+  { name: 'Head_PITCH', img: 'ic_head_pitch', text: 'Face the robot. Center the head and push it to the limit, as shown', joints: [29] },
+  { name: 'Head_YAW', img: 'ic_head_yaw', text: 'Face the robot. Rotate the head clockwise to the limit, as shown', joints: [30] },
 ];
 
 const R1_ZERO_TORQUE = 'demarcate_zerotorque.sh';
@@ -272,6 +297,10 @@ export class CalibrationPage {
 
   private get isAs2(): boolean {
     return this.cb.family === 'As2';
+  }
+
+  private get isH2(): boolean {
+    return this.cb.family === 'H2';
   }
 
   // ── Flow definitions ──────────────────────────────────────────────
@@ -692,6 +721,99 @@ export class CalibrationPage {
     return flow;
   }
 
+  // ── H2 flows (Unitree Explorer 2.3.0, com.unitree.h2.ui.standard) ──
+  // Same robot-side scripts and success handling as R1 (H2BodyAutoViewModel / H2LimbViewModel / H2ImuModel).
+
+  private h2BodyFlow(): Flow {
+    const img = (n: number) => `/calib/h2/body_h2_${n}.webp`;
+    let code = -1;
+    const calibrate: CmdStep = {
+      run: async () => {
+        const r = await this.r1ScriptCode('basic_motorcali_motorcali.sh', R1_LONG_MS);
+        code = r.code;
+        return r.code === 0 || r.code === 255 || CalibrationPage.failMsg('Calibration failed', r);
+      },
+      err: '',
+    };
+    const step3: Panel = {
+      label: 'Step Three', image: img(3), button: 'Calibration',
+      text: 'Please restore the machine to vertical suspension, arm vertical inward, foot up to the limit and then ' +
+        'start to complete the calibration',
+      cmds: [calibrate],
+      terminal: true,
+      // The app zeroes joint_offset_json on 0 and 255, and restarts motion only on 0.
+      after: async () => {
+        await this.g1ResetJointOffset();
+        if (code === 0) await this.r1OpenMotion();
+      },
+    };
+    return {
+      title: 'Body Calibration',
+      successDesc: R1_OFFSET_RESET,
+      panels: [
+        {
+          label: 'Step One', image: img(1), button: 'Next step',
+          text: 'Make sure the machine is suspended vertically and the motor enters zero torque',
+          cmds: [this.r1Release(), this.r1ZeroTorque()],
+        },
+        {
+          label: 'Step Two', image: img(2), button: 'Assisted Calibration',
+          text: 'Facing the machine, the waist motor turns counterclockwise to the limit, and the other joints are ' +
+            'stuck to the limit as shown in the figure (the limit positions of both legs and arms are symmetrical).',
+          confirm: 'The device will now auto-move to its calibration limit position; please stand clear.',
+          secondary: { button: 'Manual Calibration', next: 2 },
+          cmds: [{
+            run: async () => {
+              const r = await this.r1Request(R1_TOPIC.demarcate, 1001, { mode: 'auxiliarycali', data: '0' }, R1_LONG_MS);
+              return r.code === 0 || CalibrationPage.failMsg('Assisted calibration failed', r);
+            },
+            err: '',
+          }],
+        },
+        step3,
+      ],
+    };
+  }
+
+  private h2LimbFlow(li: number): Flow {
+    const limb = H2_LIMBS[li];
+    const mask = limb.joints.reduce((m, j) => m + 2 ** j, 0);
+    let code = -1;
+    return {
+      title: `Limb Calibration · ${limb.name}`,
+      successDesc: R1_OFFSET_RESET,
+      panels: [
+        {
+          label: 'Step One', tip: 'Place robot as the picture shows', image: '/calib/h2/ic_limb_body_h2.webp',
+          text: 'Make sure the device is suspended properly and click Initialize to enter zero torque',
+          button: 'Initialization',
+          cmds: [this.r1Release(), this.r1ZeroTorque()],
+        },
+        {
+          label: 'Step Two', tip: 'Place robot as the picture shows', image: `/calib/h2/${limb.img}.webp`,
+          text: limb.text,
+          button: 'Calibration',
+          cmds: [{
+            run: async () => {
+              const r = await this.r1ScriptCode(`basic_motorcali_partmotorcali.sh ${mask}`, R1_LONG_MS);
+              code = r.code;
+              return r.code === 0 || r.code === 255 || CalibrationPage.failMsg('Calibration failed', r);
+            },
+            err: '',
+          }],
+          terminal: true,
+          after: async () => { if (code === 0) await this.r1OpenMotion(); },
+        },
+      ],
+    };
+  }
+
+  private h2ImuFlow(): Flow {
+    const flow = this.r1ImuFlow();
+    flow.panels[0].image = '/calib/h2/ic_imu_h2.webp';
+    return flow;
+  }
+
   // ── As2 flows (Unitree Explorer 2.3.0, com.unitree.a2.ui.standard: A2LegActivity / A2ImuActivity) ──
   // Same robot-side scripts as G1. Unlike G1 / R1 the app doesn't restart motion afterwards: it asks for a
   // restart of the robot.
@@ -786,13 +908,32 @@ export class CalibrationPage {
 
     const warn = document.createElement('div');
     warn.className = 'calib-warn';
-    warn.textContent = this.isR1 || this.isG1 || this.isAs2 ? R1_ASK : ASK;
+    warn.textContent = this.isR1 || this.isG1 || this.isAs2 || this.isH2 ? R1_ASK : ASK;
     this.content.appendChild(warn);
 
     const grid = document.createElement('div');
     grid.className = 'calib-menu';
 
-    if (this.isAs2) {
+    if (this.isH2) {
+      grid.appendChild(this.menuCard(
+        'Limb Calibration',
+        'Recalibrate one arm, one leg, the waist or a head joint.',
+        '/calib/h2/ic_limb_body_h2.webp',
+        () => { if (this.cb.isConnected()) this.renderLimbPicker(); },
+      ));
+      grid.appendChild(this.menuCard(
+        'IMU Calibration',
+        'Zero the Body and Crotch IMUs with the upper body level.',
+        '/calib/h2/ic_imu_h2.webp',
+        () => this.startFlow(this.h2ImuFlow()),
+      ));
+      grid.appendChild(this.menuCard(
+        'Body Calibration',
+        'Zero every joint at its limit position. Unitree shows this only in its factory app.',
+        '/calib/h2/body_h2_1.webp',
+        () => this.startFlow(this.h2BodyFlow()),
+      ));
+    } else if (this.isAs2) {
       grid.appendChild(this.menuCard(
         'Motor Calibration',
         'Zero every leg joint at its limit position, by hand or with an assisted move.',
@@ -937,7 +1078,9 @@ export class CalibrationPage {
     card.appendChild(text);
     const list = document.createElement('div');
     list.className = 'calib-limb-list';
-    const choices = this.isG1
+    const choices = this.isH2
+      ? H2_LIMBS.map((l, li) => ({ name: l.name, flow: () => this.h2LimbFlow(li) }))
+      : this.isG1
       ? G1_LIMBS.map((l, li) => ({ name: l.name, flow: () => this.g1LimbFlow(li) }))
       : this.r1LimbChoices().map((li) => ({ name: R1_LIMBS[li].name, flow: () => this.r1LimbFlow(li) }));
     for (const c of choices) {

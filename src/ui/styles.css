@@ -4439,7 +4439,7 @@ html[data-theme="light"] .unistore-svc-banner { color: #3a4a9a; }
 }
 .calib-text {
   font-size: 14px; color: #d4d4d4; line-height: 1.5;
-  text-align: center; max-width: 460px;
+  text-align: center; max-width: 460px; white-space: pre-line;
 }
 .calib-status { font-size: 13px; min-height: 18px; text-align: center; }
 .calib-status.running { color: #6879e4; }

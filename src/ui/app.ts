@@ -801,7 +801,7 @@ export class App {
 
     this.calibrationPage = new CalibrationPage(this.root, {
       family: cloudApi.connectFamily === 'R1' ? 'R1' : cloudApi.connectFamily === 'G1' ? 'G1'
-        : cloudApi.connectFamily === 'As2' ? 'As2' : 'Go2',
+        : cloudApi.connectFamily === 'As2' ? 'As2' : cloudApi.connectFamily === 'H2' ? 'H2' : 'Go2',
       onBack: () => this.showSettingsScreen(),
       releaseMotion: () => this.releaseMotionAwait(),
       runScript: (line: string) => this.runBashScriptAwait(line),
@@ -841,7 +841,7 @@ export class App {
       onInputSourceSelect: (id: string | null) => this.setActiveInputSource(id),
       // Go2 leg + IMU calibration (Unitree Go app parity). Quadruped only.
       onOpenCalibration: cloudApi.connectFamily === 'Go2' || cloudApi.connectFamily === 'R1' || cloudApi.connectFamily === 'G1'
-        || cloudApi.connectFamily === 'As2'
+        || cloudApi.connectFamily === 'As2' || cloudApi.connectFamily === 'H2'
         ? () => this.showCalibrationScreen() : undefined,
       // H2 has no audiohub service over WebRTC (requests time out), so no
       // Audio Player there.
@@ -1759,7 +1759,8 @@ export class App {
     if (cloudApi.connectFamily === 'R1') {
       if (typeof d.mode_machine === 'number') this.r1ModeMachine = d.mode_machine;
     }
-    if ((cloudApi.connectFamily === 'R1' || cloudApi.connectFamily === 'G1' || cloudApi.connectFamily === 'As2') && d.imu_state?.rpy) {
+    if ((cloudApi.connectFamily === 'R1' || cloudApi.connectFamily === 'G1' || cloudApi.connectFamily === 'As2'
+      || cloudApi.connectFamily === 'H2') && d.imu_state?.rpy) {
       this.r1LowImu = { rpy: d.imu_state.rpy, temp: d.imu_state.temperature };
     }
 
@@ -1924,7 +1925,9 @@ export class App {
     const i = data as { rpy?: number[]; temperature?: number };
     const rpy = (i.rpy && i.rpy.length >= 3 ? i.rpy : [0, 0, 0]).slice(0, 3) as [number, number, number];
     this.robotState.crotchImu = { rpy, temp: typeof i.temperature === 'number' ? i.temperature : 0 };
-    if (cloudApi.connectFamily === 'R1' || cloudApi.connectFamily === 'G1') this.r1SecondaryImu = { rpy, temp: i.temperature };
+    if (cloudApi.connectFamily === 'R1' || cloudApi.connectFamily === 'G1' || cloudApi.connectFamily === 'H2') {
+      this.r1SecondaryImu = { rpy, temp: i.temperature };
+    }
     if (this.currentScreen === 'status' && this.statusPage) {
       this.statusPage.update(this.robotState);
     }
