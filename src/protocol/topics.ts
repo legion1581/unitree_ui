@@ -64,6 +64,10 @@ export const RTC_TOPIC = {
   // request/response service + CloudEvents install/run status feed.
   ACTION_STORE: 'rt/api/action_store/request',
   ACTION_STORE_EVENT: 'rt/event/action_store',
+  // Go2 chat assistant ("BenBen", chat_go): prompt request + streamed reply
+  // (std_msgs String, JSON {state, dtype, data, id, error_desc}).
+  GPT: 'rt/api/gpt/request',
+  GPT_FEEDBACK: 'rt/gptflowfeedback',
   G1_DEX3_LEFT_STATE: 'rt/lf/dex3/left/state',
   G1_DEX3_RIGHT_STATE: 'rt/lf/dex3/right/state',
   BMS_STATE: 'rt/lf/bmsstate',

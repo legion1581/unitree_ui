@@ -35,12 +35,13 @@ import { ErrorsBadge } from './components/errors-badge';
 import { ErrorToastHost } from './components/error-toast';
 import { ErrorsPage } from './components/errors-page';
 import { UnistorePage, type StoreRobotEvent, type StoreRobotReply } from './components/unistore-page';
+import { BenbenPage, type GptFeedback } from './components/benben-page';
 import { CalibrationPage } from './components/calibration-page';
 import { AudioRecorder, convertFileToWav } from './audio-recorder';
 import type { WebRTCConnection } from '../connection/webrtc';
 import type { Scene3D } from './scene/scene';
 
-type Screen = 'landing' | 'connection' | 'hub' | 'control' | 'status' | 'services' | 'settings' | 'app-settings' | 'mapping' | 'account' | 'bt' | 'errors' | 'teaching' | 'unistore' | 'calibration';
+type Screen = 'landing' | 'connection' | 'hub' | 'control' | 'status' | 'services' | 'settings' | 'app-settings' | 'mapping' | 'account' | 'bt' | 'errors' | 'teaching' | 'unistore' | 'calibration' | 'benben';
 
 /** Translate raw connector errors into user-facing messages. The G1
  *  RockChip accepts a single WebRTC client at a time — 429 on con_ing
@@ -181,6 +182,7 @@ export class App {
   private errorsBadgeFloating: ErrorsBadge | null = null;
   private errorsPage: ErrorsPage | null = null;
   private unistorePage: UnistorePage | null = null;
+  private benbenPage: BenbenPage | null = null;
   // action_store (UniStore) requests awaiting a response, by request id.
   private storePending = new Map<number, {
     resolve: (r: StoreRobotReply) => void;
@@ -524,6 +526,16 @@ export class App {
       if (!needsWebRTC) mapBtn.addEventListener('click', () => this.showMappingScreen());
       else mapBtn.disabled = true;
       btnRow.appendChild(mapBtn);
+    }
+
+    // BenBen — Go2 chat assistant (the Go app's GPT page over chat_go).
+    if (cloudApi.connectFamily === 'Go2') {
+      const benBtn = document.createElement('button');
+      benBtn.className = `hub-btn ${needsWebRTC ? 'hub-btn-disabled' : 'hub-btn-secondary'}`;
+      benBtn.innerHTML = `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><circle cx="9" cy="12" r="0.6" fill="currentColor"/><circle cx="12.5" cy="12" r="0.6" fill="currentColor"/><circle cx="16" cy="12" r="0.6" fill="currentColor"/></svg><span>BenBen</span>`;
+      if (!needsWebRTC) benBtn.addEventListener('click', () => this.showBenbenScreen());
+      else benBtn.disabled = true;
+      btnRow.appendChild(benBtn);
     }
 
     // Demo Teaching — G1 only. Record arm/body trajectories on the robot and
@@ -903,6 +915,64 @@ export class App {
     this.errorsPage = new ErrorsPage(this.root, this.errorStore, () => this.goToHub());
   }
 
+  private showBenbenScreen(): void {
+    this.currentScreen = 'benben';
+    this.root.innerHTML = '';
+    this.root.className = 'app-root benben-screen';
+    this.btStatusIcon?.setVisible(false); this.themeToggle?.setVisible(true);
+    this.accountStatusIcon?.setVisible(false);
+    this.errorsBadgeFloating?.setVisible(true);
+
+    this.benbenPage?.destroy();
+    const sn = () => this.connectionConfig?.serialNumber || '';
+    this.benbenPage = new BenbenPage(this.root, {
+      sendPrompt: (text, timeoutMs) =>
+        this.awaitResponse(this.publishRequestLogged(RTC_TOPIC.GPT, 1001, text, { label: 'gpt prompt' }), timeoutMs),
+      switchChatGo: (on) => {
+        this.publishRequestLogged(RTC_TOPIC.ROBOT_STATE, 1001, JSON.stringify({ name: 'chat_go', switch: on ? 1 : 0 }));
+      },
+      setVoiceWake: (on) => {
+        this.publishRequestLogged(RTC_TOPIC.VUI, 1001, JSON.stringify({ enable: on ? 1 : 0 }));
+      },
+      stopRobot: async () => {
+        const r = await this.awaitResponse(this.publishRequestLogged(RTC_TOPIC.SPORT_MOD, SPORT_CMD.StopMove), 5000);
+        if (r.code !== 0) return false;
+        await new Promise((res) => setTimeout(res, 300));
+        const d = await this.awaitResponse(this.publishRequestLogged(RTC_TOPIC.SPORT_MOD, SPORT_CMD.Damp), 5000);
+        return d.code === 0;
+      },
+      subscribeFeedback: (on) => {
+        if (on) this.dataHandler?.subscribe(RTC_TOPIC.GPT_FEEDBACK);
+        else this.dataHandler?.unsubscribe(RTC_TOPIC.GPT_FEEDBACK);
+      },
+      isConnected: () => !!this.dataHandler,
+      serialNumber: sn,
+      userId: () => cloudApi.user?.uid ?? '',
+      wallet: async () => {
+        if (!cloudApi.isLoggedIn || !sn()) return null;
+        try {
+          const w = await cloudApi.getDeviceWallet(sn()) as { balance?: number; giftBalance?: number } | null;
+          return w ? { balance: Number(w.balance) || 0, giftBalance: Number(w.giftBalance) || 0 } : null;
+        } catch { return null; }
+      },
+      reportUsage: async () => {
+        if (!cloudApi.isLoggedIn || !sn()) return null;
+        try { return await cloudApi.reportGptUsage(sn()); } catch { return null; }
+      },
+    }, () => this.goToHub());
+  }
+
+  /** rt/gptflowfeedback (std_msgs String): data = JSON {state, dtype, data, id, error_desc}. */
+  private handleGptFeedback(data: unknown): void {
+    if (!this.benbenPage) return;
+    try {
+      let d: any = data;
+      if (typeof d === 'string') d = JSON.parse(d);
+      if (d && typeof d === 'object' && typeof d.data === 'string' && d.state === undefined) d = JSON.parse(d.data);
+      if (d && typeof d === 'object') this.benbenPage.onFeedback(d as GptFeedback);
+    } catch { /* not JSON */ }
+  }
+
   private showUnistoreScreen(): void {
     this.currentScreen = 'unistore';
     this.root.innerHTML = '';
@@ -1088,6 +1158,8 @@ export class App {
     this.settingsPage = null;
     this.errorsPage = null;
     this.closeUnistore();
+    this.benbenPage?.destroy();
+    this.benbenPage = null;
     this.mappingPage?.destroy();
     this.mappingPage = null;
     this.accountPage?.destroy();
@@ -1666,6 +1738,9 @@ export class App {
     if (!msg.topic || !msg.data) return;
 
     switch (msg.topic) {
+      case RTC_TOPIC.GPT_FEEDBACK:
+        this.handleGptFeedback(msg.data);
+        break;
       case RTC_TOPIC.ACTION_STORE_EVENT:
         this.unistorePage?.onRobotEvent(parseStorePayload(msg.data) as StoreRobotEvent);
         break;
@@ -3235,6 +3310,8 @@ export class App {
     this.settingsPage = null;
     this.errorsPage = null;
     this.closeUnistore();
+    this.benbenPage?.destroy();
+    this.benbenPage = null;
     this.errorStore.clear();
     this.calibrationPage?.destroy();
     this.calibrationPage = null;
