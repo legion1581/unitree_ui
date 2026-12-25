@@ -45,6 +45,17 @@ export interface BenbenCallbacks {
   reportUsage: () => Promise<boolean | null>;
 }
 
+/** Per-robot branding. Go2 is the dog; R1/G1/H2 are the humanoids, each with
+ *  its own avatar (the Explorer app's ic_speech_<model>.png) and, by default,
+ *  the browser reading the reply aloud since they are driven over the same
+ *  chat_go service but the hub user is at a desk, not next to a speaker. */
+export interface BenbenOptions {
+  family?: string;
+  title?: string;
+  robotImg?: string;
+  speak?: boolean;
+}
+
 export interface GptFeedback {
   state?: string;
   dtype?: string;
@@ -106,6 +117,8 @@ const TXT = {
   placeholder: 'Type a message for BenBen',
   send: 'Send',
   noSpeech: 'Speech recognition is not available in this browser; type your message instead.',
+  speak: 'Speak',
+  speakTip: 'Read replies aloud in this browser',
 };
 
 const MINOR_LIMIT_MS = 300_000;
@@ -179,6 +192,12 @@ export class BenbenPage {
   private holdMode = false;
   private overlayEl: HTMLElement | null = null;
 
+  private readonly family: string;
+  private readonly robotImg: string;
+  private readonly title: string;
+  private speak: boolean;
+  private speakBtn!: HTMLButtonElement;
+
   private usable = true;
   private image64 = '';
   private ackTimer = 0;
@@ -192,17 +211,30 @@ export class BenbenPage {
   private wantListen = false;
   private waiting = false;
 
-  constructor(parent: HTMLElement, cb: BenbenCallbacks, onBack: () => void) {
+  constructor(parent: HTMLElement, cb: BenbenCallbacks, onBack: () => void, opts: BenbenOptions = {}) {
     this.cb = cb;
     this.onBack = onBack;
     injectStyles();
+
+    this.family = opts.family ?? 'Go2';
+    const avatarFor = (f: string): string =>
+      f === 'R1' ? '/benben/ic_speech_r1.png'
+        : f === 'G1' ? '/benben/ic_speech_g1.png'
+          : f === 'H2' ? '/benben/ic_speech_h2.png'
+            : '/benben/ic_speech_dog.png';
+    this.robotImg = opts.robotImg ?? avatarFor(this.family);
+    // Go2's mascot is "BenBen Dog"; the humanoids just "BenBen".
+    this.title = opts.title ?? (this.family === 'Go2' ? TXT.title : 'BenBen');
+    // Browser reads replies aloud by default off the robot's own speaker set.
+    // Default on for every robot, Go2 included; the toggle still turns it off.
+    this.speak = opts.speak ?? true;
 
     this.element = document.createElement('div');
     this.element.className = 'bb-page';
     this.element.innerHTML = `
       <div class="page-header">
         <button class="page-back-btn bb-back"><img src="/sprites/nav-bar-left-icon.png" alt="Back" /></button>
-        <h2>${TXT.title}</h2>
+        <h2>${this.title}</h2>
         <button class="bb-info" title="What BenBen can do"><img src="/benben/ic_gpt_info.png" alt="Info" /></button>
       </div>
       <div class="bb-body">
@@ -210,12 +242,13 @@ export class BenbenPage {
           <div class="bb-list"></div>
           <div class="bb-chat-foot">
             <span class="bb-pill bb-ai"><img src="/benben/ic_ai_llm.png" alt="" />${TXT.aiTip}</span>
+            <button class="bb-pill bb-speak" title="${TXT.speakTip}">${TXT.speak}</button>
             <button class="bb-pill bb-minor">${TXT.minor}</button>
           </div>
         </div>
         <div class="bb-side">
           <div class="bb-state">${TXT.instruction}</div>
-          <img class="bb-robot" src="/benben/ic_speech_dog.png" alt="BenBen" />
+          <img class="bb-robot" src="${this.robotImg}" alt="BenBen" />
           <div class="bb-modes">
             <button class="bb-mode bb-mode-auto active">${TXT.auto}</button>
             <button class="bb-mode bb-mode-hold">${TXT.press}</button>
@@ -240,6 +273,13 @@ export class BenbenPage {
     this.micImg = this.micBtn.querySelector('img')!;
     this.micTipEl = this.element.querySelector('.bb-mic-tip')!;
     this.minorBtn = this.element.querySelector('.bb-minor')!;
+    this.speakBtn = this.element.querySelector('.bb-speak')!;
+    this.speakBtn.classList.toggle('active', this.speak);
+    this.speakBtn.addEventListener('click', () => {
+      this.speak = !this.speak;
+      this.speakBtn.classList.toggle('active', this.speak);
+      if (!this.speak) { try { window.speechSynthesis?.cancel(); } catch { /* ignore */ } }
+    });
 
     this.element.querySelector('.bb-back')!.addEventListener('click', () => this.onBack());
     this.element.querySelector('.bb-info')!.addEventListener('click', () => this.showInfo());
@@ -307,6 +347,7 @@ export class BenbenPage {
     if (this.destroyed) return;
     this.destroyed = true;
     this.stopListening(true);
+    this.stopSpeaking();
     window.clearTimeout(this.ackTimer);
     window.clearTimeout(this.replyTimer);
     window.clearTimeout(this.noticeTimer);
@@ -346,6 +387,7 @@ export class BenbenPage {
     // The app's ASR fix-ups for "obstacle avoidance" (避障).
     text = text.replace(/b站/g, '避障').replace(/B照/g, '避障');
     if (!this.cb.isConnected()) { this.flash(TXT.retry); return; }
+    this.stopSpeaking();
 
     this.addBubble({ dog: false, text, dtype: 'text', id: '', time: nowTime() });
     this.setState(TXT.thinking);
@@ -413,6 +455,7 @@ export class BenbenPage {
       this.waiting = false;
       this.setState(TXT.instruction);
       this.resumeListening();
+      this.speakLastReply();
       return;
     }
     if (state === 'Error1') {
@@ -503,9 +546,38 @@ export class BenbenPage {
     this.noticeTimer = window.setTimeout(() => { this.noticeEl.hidden = true; }, 3000);
   }
 
+  // ─── browser text-to-speech (reads the reply aloud) ───────────────
+
+  /** On "finish", speak the reply's last text bubble (the robot normally
+   *  speaks on its own speaker; in the hub the browser stands in). */
+  private speakLastReply(): void {
+    if (!this.speak) return;
+    for (let i = this.bubbles.length - 1; i >= 0; i--) {
+      const b = this.bubbles[i];
+      if (!b.dog) return; // reached the user's prompt — this turn had no text
+      if (b.dtype === 'text' && b.text.trim()) { this.speakText(b.text.trim()); return; }
+    }
+  }
+
+  private speakText(text: string): void {
+    const synth = window.speechSynthesis;
+    if (!synth) return;
+    try {
+      synth.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = /[\u4e00-\u9fa5]/.test(text) ? 'zh-CN' : (navigator.language || 'en-US');
+      synth.speak(u);
+    } catch { /* speechSynthesis unavailable */ }
+  }
+
+  private stopSpeaking(): void {
+    try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+  }
+
   // ─── Stop button ──────────────────────────────────────────────────
 
   private async stopRobot(): Promise<void> {
+    this.stopSpeaking();
     if (!this.cb.isConnected()) { this.flash(TXT.failed); return; }
     const btn = this.element.querySelector<HTMLButtonElement>('.bb-stop')!;
     btn.disabled = true;
@@ -766,6 +838,8 @@ function injectStyles(): void {
 .bb-chat-foot { display: flex; gap: 10px; padding: 10px 14px; border-top: 1px solid #22262d; }
 .bb-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #aeb4c0; background: #22262d; border: none; border-radius: 14px; padding: 6px 12px; }
 .bb-pill img { width: 14px; height: 14px; }
+.bb-speak { cursor: pointer; }
+.bb-speak.active { background: #6879e4; color: #fff; }
 .bb-minor { cursor: pointer; margin-left: auto; }
 .bb-minor.active { background: #6879e4; color: #fff; }
 .bb-row { display: flex; gap: 10px; align-items: flex-start; max-width: 85%; }
