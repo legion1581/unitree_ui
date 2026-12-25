@@ -14,8 +14,13 @@
  *  - maps live in /unitree/data/unitree_slam/<base64url(name)>_<YYYYMMDD>.pcd,
  *    currMapInfo.txt holds the selected base name.
  *
- * Not ported: the patrol graph editor (19xx topology + 1932) and the phone ⇄
- * robot map sync. Single-point navigation (1102) covers driving to a goal.
+ *  - patrol: a route (numbered points at the robot's pose + edges, per-point
+ *    tasks) saved as <base>.json next to the map, run with 1932
+ *    multiPointCircularNavigationPlus; progress on rt/slam_key_info
+ *    cycle_result. Tasks (stand / photo / video) run on this side, between
+ *    1201 pause and 1202 resume, as in the app.
+ *
+ * Not ported: the phone ⇄ robot map sync.
  */
 import { SlamScene, type ClickMode } from '../scene/slam-scene';
 import { Joystick } from './joystick';
@@ -38,7 +43,7 @@ export const G1_SLAM_SUB_TOPICS = [
 export const G1_SLAM_API = {
   startMapping: 1801, endMapping: 1802, cancelMapping: 1803, initRelocation: 1804, closeRelocation: 1805,
   navigateTo: 1102, pauseNav: 1201, resumeNav: 1202, stopNav: 1203, closeAll: 1901,
-  writeFile: 1910, listFiles: 1911, readFile: 1912, deleteFile: 1913, getPcd: 1931, isRelocated: 1936,
+  writeFile: 1910, listFiles: 1911, readFile: 1912, deleteFile: 1913, getPcd: 1931, startPatrol: 1932, isRelocated: 1936,
 } as const;
 
 const DIR = '/unitree/data/unitree_slam';
@@ -100,7 +105,38 @@ function yawOf(q: { x: number; y: number; z: number; w: number }): number {
   return Math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z));
 }
 
-type Mode = 'idle' | 'mapping' | 'localized' | 'navigating';
+type Mode = 'idle' | 'mapping' | 'localized' | 'navigating' | 'patrolling';
+
+/** Patrol point task, as the app's ts enum: 1 stand N s, 2 photo, 3 video N s (0 = none). */
+type TaskType = 0 | 1 | 2 | 3;
+const TASK_NAMES: Record<TaskType, string> = { 0: 'No task', 1: 'Stand', 2: 'Photo', 3: 'Video' };
+interface RoutePoint { name: string; x: number; y: number; yaw: number; task: TaskType; secs: number; selected: boolean }
+interface PatrolRun { phase: 'approach' | 'running'; nodes: number[]; laps: number; target?: string; done: number; total: number; busy: boolean }
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  return Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`${what} timed out`)), ms))]);
+}
+
+/** Minimum spacing between patrol points (the app's judgePatrolDistance). */
+const POINT_SPACING = 0.8;
+/** Farther than this from the first point → drive there with 1102 before 1932 (as the app). */
+const APPROACH_DIST = 0.3;
+const EDGE_META = { gait: 0, v: 1, w: 0, h: 0, ob: [0, 0, 0, 0], obs: 0, dir: 0 };
+
+/** Route checks before saving, as the app: ≥2 points, every point on an edge, one connected graph. */
+export function validateRoute(points: Array<{ name: string }>, edges: Array<[string, string]>): string {
+  if (points.length < 2) return 'Add at least two patrol points.';
+  for (const p of points) if (!edges.some(([a, b]) => a === p.name || b === p.name)) return `Point ${p.name} is not connected to the route.`;
+  const seen = new Set<string>([points[0].name]); const todo = [points[0].name];
+  while (todo.length) {
+    const n = todo.pop()!;
+    for (const [a, b] of edges) {
+      const o = a === n ? b : b === n ? a : null;
+      if (o && !seen.has(o)) { seen.add(o); todo.push(o); }
+    }
+  }
+  return seen.size === points.length ? '' : 'The route is split into separate parts; connect them.';
+}
 interface MapEntry { base: string; name: string; date: string; hasTopo: boolean }
 
 const VOXEL = 0.05;
@@ -142,6 +178,16 @@ export class G1SlamPage {
   private lastMapDraw = 0;
   private lastLaser = 0;
   private lastTrace = 0;
+
+  // patrol
+  private route: RoutePoint[] = [];
+  private edges: Array<[string, string]> = [];
+  private routeDirty = false;
+  private patrol: PatrolRun | null = null;
+  private robotPose: { x: number; y: number; yaw: number } | null = null;
+  private stream: MediaStream | null = null;
+  private captureUrls: string[] = [];
+  private clearArmed = 0;
 
   private statusEl!: HTMLElement;
   private poseEl!: HTMLElement;
@@ -197,6 +243,24 @@ export class G1SlamPage {
             </div>
             <p class="g1slam-hint g1slam-pickhint"></p>
           </section>
+          <section>
+            <h3>Patrol</h3>
+            <div class="g1slam-route"><div class="g1slam-empty">No route for this map.</div></div>
+            <div class="g1slam-row">
+              <button class="g1slam-btn" data-k="addpt">Add point here</button>
+              <button class="g1slam-btn" data-k="loop">Close loop</button>
+            </div>
+            <div class="g1slam-row">
+              <button class="g1slam-btn primary" data-k="saveroute">Save route</button>
+              <button class="g1slam-btn danger" data-k="clearroute">Clear route</button>
+            </div>
+            <div class="g1slam-row g1slam-lapsrow">
+              <label class="g1slam-laps">Laps <input class="g1slam-lapsin" type="number" min="1" max="99" value="1" /></label>
+              <button class="g1slam-btn primary" data-k="patrol">Start patrol</button>
+            </div>
+            <p class="g1slam-hint g1slam-progress"></p>
+            <div class="g1slam-captures"></div>
+          </section>
           <section class="g1slam-logsec">
             <h3>Activity</h3>
             <div class="g1slam-log"></div>
@@ -238,6 +302,11 @@ export class G1SlamPage {
     this.btn.pause.onclick = () => void this.simple(G1_SLAM_API.pauseNav, 'Pause navigation');
     this.btn.resume.onclick = () => void this.simple(G1_SLAM_API.resumeNav, 'Resume navigation');
     this.btn.stop.onclick = () => void this.stopNav();
+    this.btn.addpt.onclick = () => this.addPoint();
+    this.btn.loop.onclick = () => this.toggleLoop();
+    this.btn.saveroute.onclick = () => void this.saveRoute();
+    this.btn.clearroute.onclick = () => void this.clearRoute();
+    this.btn.patrol.onclick = () => void this.startPatrol();
     this.updateButtons();
     // dev builds: expose the scene so the browser e2e can press on map points
     if (import.meta.env.DEV) (window as unknown as { __g1slam?: unknown }).__g1slam = { scene: this.scene, page: this };
@@ -284,9 +353,12 @@ export class G1SlamPage {
 
   private async exit(): Promise<void> {
     if (this.mode === 'mapping') { await this.cb.request(G1_SLAM_API.cancelMapping, undefined, 5000); }
-    if (this.mode === 'navigating') { await this.cb.request(G1_SLAM_API.stopNav, undefined, 5000); }
+    if (this.mode === 'navigating' || this.mode === 'patrolling') { this.patrol = null; await this.cb.request(G1_SLAM_API.stopNav, undefined, 5000); }
     this.cb.onBack();
   }
+
+  /** The robot's front camera (WebRTC video) — used by the photo / video patrol tasks. */
+  setStream(stream: MediaStream | null): void { this.stream = stream; }
 
   /** rt/lf/lowstate motor_state → the G1 model's joints. */
   updateMotorState(motors: Array<{ q: number }>): void { this.scene.updateMotorState(motors); }
@@ -298,6 +370,8 @@ export class G1SlamPage {
     this.cb.joystick(0, 0, 0, 0);
     G1_SLAM_SUB_TOPICS.forEach((t) => this.cb.unsubscribe(t));
     void this.cb.switchService('unitree_slam', false).then(() => this.cb.switchService('lidar_driver', false));
+    this.patrol = null;
+    this.captureUrls.forEach((u) => URL.revokeObjectURL(u));
     this.scene.destroy();
     this.element.remove();
   }
@@ -365,6 +439,7 @@ export class G1SlamPage {
       this.scene.loadPCD(buf.buffer);
       this.loadedMap = base;
       this.log(`Map loaded (${(buf.length / 1024).toFixed(0)} KiB, ${sum} block${sum > 1 ? 's' : ''}).`);
+      await this.loadRoute(base);
     } catch (e) {
       this.log(`Map parse failed: ${(e as Error).message}`, 'error');
     }
@@ -378,6 +453,7 @@ export class G1SlamPage {
     if (wasCurrent) {
       if (this.relocated) await this.cb.request(G1_SLAM_API.closeRelocation, undefined);
       this.relocated = false; this.scene.showRobot(false); this.scene.clearLoadedPcd(); this.loadedMap = '';
+      this.route = []; this.edges = []; this.routeDirty = false; this.renderRoute();
       this.setMode('idle');
     }
     this.log(`Deleted “${parseMapBase(base).name}”.`);
@@ -401,6 +477,7 @@ export class G1SlamPage {
     const r = await this.cb.request(G1_SLAM_API.startMapping, { slam_type: 'indoor' });
     if (r && r.succeed === false) { this.log(`Start mapping failed: ${r.info ?? ''}`, 'error'); return; }
     this.voxels.clear(); this.mapPts = []; this.scene.clearAll(); this.loadedMap = '';
+    this.route = []; this.edges = []; this.routeDirty = false; this.renderRoute();
     this.relocated = false; this.scene.showRobot(true);
     this.setMode('mapping');
     this.log(`Mapping “${name}” started.`);
@@ -471,10 +548,292 @@ export class G1SlamPage {
   }
 
   private async stopNav(): Promise<void> {
+    const wasPatrol = !!this.patrol;
+    this.patrol = null;
     await this.cb.request(G1_SLAM_API.stopNav, undefined);
     this.scene.clearGoalMarker();
     if (this.relocated) this.setMode('localized');
-    this.log('Navigation stopped.');
+    this.renderRoute();
+    this.log(wasPatrol ? 'Patrol stopped.' : 'Navigation stopped.');
+  }
+
+  // ── patrol route ─────────────────────────────────────────────────────────
+
+  /** Read <base>.json (the app's topology) into points + edges. */
+  private async loadRoute(base: string): Promise<void> {
+    this.route = []; this.edges = []; this.routeDirty = false;
+    if (this.maps.find((m) => m.base === base)?.hasTopo) {
+      const r = await this.cb.request(G1_SLAM_API.readFile, { address: `${DIR}/${base}.json` });
+      try {
+        const t = JSON.parse(String(r?.data?.content ?? '')) as {
+          vertices?: Record<string, { pos: number[]; rpy: number[]; task?: Array<{ type: number; data?: string }> }>;
+          edges?: Record<string, { v: number[] }>;
+        };
+        const names = Object.keys(t.vertices ?? {}).sort((a, b) => Number(a) - Number(b));
+        for (const n of names) {
+          const v = t.vertices![n]; const task = v.task?.[0];
+          this.route.push({ name: n, x: v.pos[0], y: v.pos[1], yaw: v.rpy?.[2] ?? 0,
+            task: ([1, 2, 3].includes(task?.type ?? 0) ? task!.type : 0) as TaskType,
+            secs: Math.max(1, Number(task?.data) || 5), selected: true });
+        }
+        for (const e of Object.values(t.edges ?? {})) this.edges.push([String(e.v[0]), String(e.v[1])]);
+        if (this.route.length) this.log(`Patrol route: ${this.route.length} points, ${this.edges.length} edges.`);
+      } catch { this.log('Patrol route file could not be read.', 'warn'); }
+    }
+    this.renderRoute();
+  }
+
+  private hasEdge(a: string, b: string): boolean { return this.edges.some(([x, y]) => (x === a && y === b) || (x === b && y === a)); }
+
+  private addPoint(): void {
+    const p = this.robotPose;
+    if (!this.relocated || !p) { this.log('Localize the robot first; points are marked where it stands.', 'warn'); return; }
+    const near = this.route.find((r) => Math.hypot(r.x - p.x, r.y - p.y) < POINT_SPACING);
+    if (near) { this.log(`Too close to point ${near.name}: move the robot at least ${POINT_SPACING} m away.`, 'warn'); return; }
+    const name = String(this.route.reduce((m, r) => Math.max(m, Number(r.name)), 0) + 1);
+    const first = this.route[0], last = this.route[this.route.length - 1];
+    const looped = !!(first && last && this.route.length >= 3 && this.hasEdge(last.name, first.name));
+    if (looped) this.edges = this.edges.filter(([a, b]) => !((a === last.name && b === first.name) || (a === first.name && b === last.name)));
+    this.route.push({ name, x: p.x, y: p.y, yaw: p.yaw, task: 0, secs: 5, selected: true });
+    if (last) this.edges.push([last.name, name]);
+    if (looped) this.edges.push([name, first.name]);
+    this.routeDirty = true;
+    this.log(`Point ${name} added at (${p.x.toFixed(2)}, ${p.y.toFixed(2)}).`);
+    this.renderRoute();
+  }
+
+  private toggleLoop(): void {
+    if (this.route.length < 3) { this.log('A loop needs at least three points.', 'warn'); return; }
+    const a = this.route[this.route.length - 1].name, b = this.route[0].name;
+    if (this.hasEdge(a, b)) this.edges = this.edges.filter(([x, y]) => !((x === a && y === b) || (x === b && y === a)));
+    else this.edges.push([a, b]);
+    this.routeDirty = true; this.renderRoute();
+  }
+
+  private deletePoint(name: string): void {
+    const nb = this.edges.filter(([a, b]) => a === name || b === name).map(([a, b]) => (a === name ? b : a));
+    this.edges = this.edges.filter(([a, b]) => a !== name && b !== name);
+    if (nb.length === 2 && !this.hasEdge(nb[0], nb[1])) this.edges.push([nb[0], nb[1]]);   // keep the chain joined
+    this.route = this.route.filter((r) => r.name !== name);
+    this.routeDirty = true; this.renderRoute();
+  }
+
+  private async saveRoute(): Promise<void> {
+    const err = validateRoute(this.route, this.edges);
+    if (err) { this.log(err, 'warn'); return; }
+    const pcd = `${DIR}/${this.loadedMap}.pcd`;
+    const vertices: Record<string, unknown> = {};
+    for (const r of this.route) {
+      vertices[r.name] = { pos: [r.x, r.y, 0], rpy: [0, 0, r.yaw], pcd, acc: 0.5, turnable: true, meta: { type: 0, typeId: 0 },
+        task: r.task ? [{ type: r.task, data: r.task === 2 ? '' : String(r.secs) }] : [], guided: { title: '', content: '' } };
+    }
+    const byName = new Map(this.route.map((r) => [r.name, r]));
+    const edges: Record<string, unknown> = {};
+    this.edges.forEach(([a, b], i) => {
+      const pa = byName.get(a)!, pb = byName.get(b)!;
+      edges[String(i + 1)] = { v: [Number(a), Number(b)], weight: Math.hypot(pa.x - pb.x, pa.y - pb.y), meta: EDGE_META };
+    });
+    const topo = { version: 1, type: 0, isTunnel: false, vertices, edges };
+    const r = await this.cb.request(G1_SLAM_API.writeFile, { address: `${DIR}/${this.loadedMap}.json`, params: JSON.stringify(topo) });
+    if (!r?.succeed) { this.log(`Saving the route failed: ${r?.info ?? 'no reply'}`, 'error'); return; }
+    const m = this.maps.find((x) => x.base === this.loadedMap); if (m) m.hasTopo = true;
+    this.routeDirty = false;
+    this.log(`Route saved (${this.route.length} points, ${this.edges.length} edges).`);
+    this.updateButtons();
+  }
+
+  private async clearRoute(): Promise<void> {
+    if (Date.now() - this.clearArmed > 3000) {             // two-step instead of a confirm() popup
+      this.clearArmed = Date.now(); this.btn.clearroute.textContent = 'Press again to clear';
+      window.setTimeout(() => { this.btn.clearroute.textContent = 'Clear route'; }, 3000);
+      return;
+    }
+    this.clearArmed = 0; this.btn.clearroute.textContent = 'Clear route';
+    const m = this.maps.find((x) => x.base === this.loadedMap);
+    if (m?.hasTopo) { await this.cb.request(G1_SLAM_API.deleteFile, { address: `${DIR}/${this.loadedMap}.json` }); m.hasTopo = false; }
+    this.route = []; this.edges = []; this.routeDirty = false;
+    this.log('Patrol route cleared.');
+    this.renderRoute();
+  }
+
+  private renderRoute(): void {
+    const el = this.element.querySelector('.g1slam-route') as HTMLElement;
+    if (!this.route.length) {
+      el.innerHTML = `<div class="g1slam-empty">${this.loadedMap ? 'No route for this map. Localize, then add points where the robot stands.' : 'Load a map first.'}</div>`;
+    } else {
+      el.innerHTML = '';
+      for (const r of this.route) {
+        const row = document.createElement('div');
+        row.className = 'g1slam-pt' + (this.patrol?.target === r.name ? ' active' : '');
+        row.dataset.name = r.name;
+        row.innerHTML = `<input type="checkbox" class="g1slam-ptsel" title="Include in the patrol" />
+          <span class="g1slam-ptname"></span>
+          <select class="g1slam-pttask">${([0, 1, 2, 3] as TaskType[]).map((t) => `<option value="${t}">${TASK_NAMES[t]}</option>`).join('')}</select>
+          <input type="number" class="g1slam-ptsecs" min="1" max="600" title="Seconds" />
+          <button class="g1slam-mini danger g1slam-ptdel" title="Delete point">×</button>`;
+        (row.querySelector('.g1slam-ptname') as HTMLElement).textContent = `${r.name}  (${r.x.toFixed(1)}, ${r.y.toFixed(1)})`;
+        const sel = row.querySelector('.g1slam-ptsel') as HTMLInputElement;
+        const task = row.querySelector('.g1slam-pttask') as HTMLSelectElement;
+        const secs = row.querySelector('.g1slam-ptsecs') as HTMLInputElement;
+        sel.checked = r.selected; task.value = String(r.task); secs.value = String(r.secs);
+        secs.style.visibility = r.task === 1 || r.task === 3 ? 'visible' : 'hidden';
+        sel.onchange = () => { r.selected = sel.checked; this.drawRoute(); this.updateButtons(); };
+        task.onchange = () => { r.task = Number(task.value) as TaskType; this.routeDirty = true; this.renderRoute(); };
+        secs.onchange = () => { r.secs = Math.min(600, Math.max(1, Math.round(Number(secs.value) || 5))); secs.value = String(r.secs); this.routeDirty = true; this.updateButtons(); };
+        (row.querySelector('.g1slam-ptdel') as HTMLButtonElement).onclick = () => this.deletePoint(r.name);
+        el.appendChild(row);
+      }
+      if (this.routeDirty) {
+        const n = document.createElement('div'); n.className = 'g1slam-empty'; n.textContent = 'Unsaved changes.';
+        el.appendChild(n);
+      }
+    }
+    this.drawRoute();
+    this.updateButtons();
+  }
+
+  private drawRoute(): void {
+    this.scene.setPatrolRoute(this.route.map((r) => ({ name: r.name, x: r.x, y: r.y, yaw: r.yaw,
+      state: this.patrol?.target === r.name ? 'active' as const : r.selected ? 'on' as const : 'off' as const })), this.edges);
+  }
+
+  // ── patrol run ───────────────────────────────────────────────────────────
+
+  private async startPatrol(): Promise<void> {
+    const sel = this.route.filter((r) => r.selected);
+    if (sel.length < 2) { this.log('Select at least two points for the patrol.', 'warn'); return; }
+    if (this.routeDirty) { this.log('Save the route first.', 'warn'); return; }
+    const laps = Math.min(99, Math.max(1, Math.round(Number((this.element.querySelector('.g1slam-lapsin') as HTMLInputElement).value) || 1)));
+    this.patrol = { phase: 'approach', nodes: sel.map((r) => Number(r.name)), laps, done: 0, total: 0, busy: false };
+    this.setMode('patrolling');
+    // As the app: if the robot is not at a patrol point, first drive to the nearest one (1102), with
+    // that point's heading. (The app passes the radian yaw to a degree helper; this sends it right.)
+    const p = this.robotPose;
+    const nearest = p ? sel.reduce((a, b) => (Math.hypot(a.x - p.x, a.y - p.y) <= Math.hypot(b.x - p.x, b.y - p.y) ? a : b)) : sel[0];
+    const dist = p ? Math.hypot(nearest.x - p.x, nearest.y - p.y) : Infinity;
+    if (dist >= APPROACH_DIST) {
+      this.patrol.target = nearest.name; this.drawRoute(); this.renderRoute();
+      this.setProgress(`Driving to point ${nearest.name} to start…`);
+      this.log(`Walking to point ${nearest.name} first (${dist === Infinity ? 'position unknown' : `${dist.toFixed(1)} m away`}).`);
+      const r = await this.cb.request(G1_SLAM_API.navigateTo, { targetPose: { x: nearest.x, y: nearest.y, z: 0,
+        q_x: 0, q_y: 0, q_z: Math.sin(nearest.yaw / 2), q_w: Math.cos(nearest.yaw / 2) }, mode: 1 });
+      if (r && r.succeed === false) { this.log(`Could not drive to point ${nearest.name}: ${r.info ?? ''}`, 'error'); this.endPatrol(''); }
+      return;                                               // continues in onKeyInfo (task_result 9999 arrived)
+    }
+    await this.runPatrol();
+  }
+
+  private async runPatrol(): Promise<void> {
+    const pr = this.patrol; if (!pr) return;
+    pr.phase = 'running';
+    const r = await this.cb.request(G1_SLAM_API.startPatrol,
+      { version: 1, topoAddress: `${DIR}/${this.loadedMap}.json`, nodeList: pr.nodes, cyclesNum: pr.laps }, 10000);
+    if (!r?.succeed) { this.log(`Patrol refused: ${r?.info ?? 'no reply'}`, 'error'); this.endPatrol(''); return; }
+    this.log(`Patrol started: points ${pr.nodes.join(' → ')}, ${pr.laps} lap${pr.laps > 1 ? 's' : ''}.`);
+    this.setProgress('Patrolling…');
+  }
+
+  private endPatrol(msg: string, level: 'info' | 'warn' = 'info'): void {
+    this.patrol = null;
+    if (msg) this.log(msg, level);
+    this.setProgress(msg);
+    if (this.relocated) this.setMode('localized');
+    this.renderRoute();
+  }
+
+  private setProgress(t: string): void { (this.element.querySelector('.g1slam-progress') as HTMLElement).textContent = t; }
+
+  /** cycle_result: curState 0 = arrived at curNode, 1 = aborted, other = finished. */
+  private onCycle(j: { errorCode?: number; data?: { curState?: number; curNode?: string | number; finishNodeNum?: number; nodeTotal?: number } }): void {
+    const pr = this.patrol; if (!pr) return;
+    if (j.errorCode === 14) { this.endPatrol('Patrol interrupted by the remote control.', 'warn'); return; }
+    if (j.errorCode === 15) { this.endPatrol('Patrol interrupted.', 'warn'); return; }
+    const d = j.data ?? {};
+    if (d.curState === 0) {
+      pr.done = Number(d.finishNodeNum) || pr.done; pr.total = Number(d.nodeTotal) || pr.total;
+      const node = String(d.curNode ?? '');
+      const pct = pr.total ? Math.floor((pr.done / pr.total) * 100) : 0;
+      this.log(`Reached point ${node} (${pr.done}/${pr.total}).`);
+      this.setProgress(`Patrolling: ${pr.done}/${pr.total} points (${pct}%)`);
+      const next = pr.nodes[(pr.nodes.indexOf(Number(node)) + 1) % pr.nodes.length];
+      pr.target = next !== undefined ? String(next) : undefined; this.renderRoute();
+      const pt = this.route.find((r) => r.name === node);
+      if (pt?.task && !pr.busy) void this.runTask(pt);
+    } else if (d.curState === 1) {
+      this.endPatrol('Patrol aborted by the robot.', 'warn');
+    } else {
+      this.endPatrol(`Patrol finished (${pr.total || pr.done} points).`);
+    }
+  }
+
+  /** At a point with a task: 1201 pause → stand / photo / video → 1202 resume (the app's flow).
+   *  Every task is time-boxed and the resume always goes out, so a camera problem can't stall the patrol. */
+  private async runTask(pt: RoutePoint): Promise<void> {
+    const pr = this.patrol; if (!pr) return;
+    pr.busy = true;
+    await this.cb.request(G1_SLAM_API.pauseNav, undefined);
+    const label = `point ${pt.name}`;
+    try {
+      if (pt.task === 1) {
+        this.log(`Point ${pt.name}: standing ${pt.secs} s.`);
+        await sleep((pt.secs + 1) * 1000);
+      } else if (pt.task === 2) {
+        this.log(`Point ${pt.name}: taking a photo.`);
+        await withTimeout(this.capturePhoto(label), 8000, 'photo');
+      } else if (pt.task === 3) {
+        this.log(`Point ${pt.name}: recording ${pt.secs} s of video.`);
+        await withTimeout(this.recordVideo(pt.secs + 0.5, label), (pt.secs + 8) * 1000, 'video');
+      }
+    } catch (e) {
+      this.log(`Point ${pt.name}: ${(e as Error).message}; continuing.`, 'warn');
+    } finally {
+      if (this.patrol === pr) {                           // not stopped meanwhile
+        pr.busy = false;
+        await this.cb.request(G1_SLAM_API.resumeNav, undefined);
+      }
+    }
+  }
+
+  private async capturePhoto(label: string): Promise<void> {
+    if (!this.stream) { this.log('No camera stream: photo skipped.', 'warn'); return; }
+    const v = document.createElement('video');
+    v.muted = true; v.playsInline = true; v.srcObject = this.stream;
+    void v.play().catch(() => undefined);                 // don't await: it can stay pending without frames
+    for (let i = 0; i < 40 && !v.videoWidth; i++) await sleep(100);
+    if (!v.videoWidth) { v.srcObject = null; this.log('Camera stream has no frames: photo skipped.', 'warn'); return; }
+    const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+    c.getContext('2d')!.drawImage(v, 0, 0);
+    v.srcObject = null;
+    const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/jpeg', 0.9));
+    if (blob) this.addCapture('photo', blob, label, 'jpg');
+  }
+
+  private async recordVideo(secs: number, label: string): Promise<void> {
+    if (!this.stream || typeof MediaRecorder === 'undefined') { this.log('No camera stream: video skipped.', 'warn'); return; }
+    const chunks: Blob[] = [];
+    let rec: MediaRecorder;
+    try { rec = new MediaRecorder(this.stream, { videoBitsPerSecond: 1_000_000 }); } catch (e) { this.log(`Recording failed: ${(e as Error).message}`, 'warn'); return; }
+    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    const stopped = new Promise<void>((r) => { rec.onstop = () => r(); });
+    rec.start(500);
+    await sleep(secs * 1000);
+    rec.stop(); await stopped;
+    const blob = new Blob(chunks, { type: rec.mimeType || 'video/webm' });
+    if (blob.size) this.addCapture('video', blob, label, 'webm');
+    else this.log('Recording produced no data.', 'warn');
+  }
+
+  private addCapture(kind: 'photo' | 'video', blob: Blob, label: string, ext: string): void {
+    const url = URL.createObjectURL(blob); this.captureUrls.push(url);
+    const t = new Date();
+    const stamp = `${t.getHours().toString().padStart(2, '0')}${t.getMinutes().toString().padStart(2, '0')}${t.getSeconds().toString().padStart(2, '0')}`;
+    const a = document.createElement('a');
+    a.className = `g1slam-capture ${kind}`; a.href = url; a.download = `g1-patrol-${label.replace(/\s+/g, '')}-${stamp}.${ext}`;
+    a.title = `${kind} at ${label} (${(blob.size / 1024).toFixed(0)} KiB) — click to save`;
+    if (kind === 'photo') { const img = document.createElement('img'); img.src = url; a.appendChild(img); }
+    else a.textContent = `▶ ${label}`;
+    (this.element.querySelector('.g1slam-captures') as HTMLElement).prepend(a);
+    this.log(`${kind === 'photo' ? 'Photo' : 'Video'} saved for ${label} (${(blob.size / 1024).toFixed(0)} KiB).`);
   }
 
   private async simple(api: number, label: string): Promise<void> {
@@ -514,6 +873,7 @@ export class G1SlamPage {
         if (!p?.position || !p.orientation) return;
         if (topic === G1_SLAM_TOPIC.relocOdom && !this.relocated) return;
         const yaw = yawOf(p.orientation);
+        if (topic === G1_SLAM_TOPIC.relocOdom) this.robotPose = { x: p.position.x, y: p.position.y, yaw };
         this.scene.updateRobotPose({ x: p.position.x, y: p.position.y, z: 0 }, yaw);
         const now = performance.now();
         if (now - this.lastTrace > 200) { this.lastTrace = now; this.scene.addTracePoint(p.position.x, p.position.y, 0); }
@@ -536,7 +896,7 @@ export class G1SlamPage {
       this.log(`SLAM error ${j.errorCode}: ${SLAM_ERRORS[j.errorCode!] ?? j.info ?? ''}`, 'error');
       if (j.type === 'pos_info' && this.relocated) {
         void this.cb.request(G1_SLAM_API.stopNav, undefined).then(() => this.cb.request(G1_SLAM_API.closeRelocation, undefined));
-        this.relocated = false; this.scene.showRobot(false); this.setMode('idle');
+        this.relocated = false; this.patrol = null; this.scene.showRobot(false); this.setMode('idle');
       }
     } else if (j.type === 'robot_data' && j.errorCode === 1) {
       this.log('Lidar disconnected.', 'error');
@@ -547,9 +907,22 @@ export class G1SlamPage {
 
   private lastInfo = '';
   private onKeyInfo(raw: unknown): void {
-    let j: { type?: string; errorCode?: number; data?: { targetNodeName?: number; is_arrived?: boolean } };
+    let j: { type?: string; errorCode?: number; data?: { targetNodeName?: number; is_arrived?: boolean; curState?: number; curNode?: string | number; finishNodeNum?: number; nodeTotal?: number } };
     try { j = typeof raw === 'string' ? JSON.parse(raw) : (raw as typeof j); } catch { return; }
+    if (j?.type === 'cycle_result') { this.onCycle(j); return; }
     if (j?.type !== 'task_result') return;
+    if (this.patrol) {
+      if (j.errorCode === 14 || j.errorCode === 15) { this.endPatrol(j.errorCode === 14 ? 'Patrol interrupted by the remote control.' : 'Patrol interrupted.', 'warn'); return; }
+      if (this.patrol.phase === 'approach' && j.errorCode === 0 && j.data?.is_arrived) {
+        // Only an arrival AT the start point counts: a late task_result from an earlier goal can land
+        // right after the approach 1102 goes out.
+        const t = this.route.find((r) => r.name === this.patrol!.target), p = this.robotPose;
+        if (t && p && Math.hypot(t.x - p.x, t.y - p.y) > 0.6) return;
+        this.log(`At point ${this.patrol.target}; starting the patrol.`);
+        void this.runPatrol();
+      }
+      return;
+    }
     if (j.errorCode === 14) this.log('Navigation interrupted by the remote control.', 'warn');
     else if (j.errorCode === 15) this.log('Navigation interrupted.', 'warn');
     else if (j.errorCode === 0 && j.data?.is_arrived) {
@@ -564,7 +937,7 @@ export class G1SlamPage {
   private setMode(m: Mode): void { this.mode = m; this.renderStatus(); this.updateButtons(); }
 
   private renderStatus(): void {
-    const label = { idle: this.loadedMap ? 'Map loaded' : 'Idle', mapping: 'Mapping', localized: 'Localized', navigating: 'Navigating' }[this.mode];
+    const label = { idle: this.loadedMap ? 'Map loaded' : 'Idle', mapping: 'Mapping', localized: 'Localized', navigating: 'Navigating', patrolling: 'Patrolling' }[this.mode];
     this.statusEl.textContent = label + (this.lastInfo && this.mode !== 'idle' ? ` · ${this.lastInfo}` : '');
     this.statusEl.dataset.mode = this.mode;
   }
@@ -575,7 +948,18 @@ export class G1SlamPage {
     b.start.disabled = mapping; b.save.disabled = !mapping; b.cancel.disabled = !mapping;
     b.reloc.disabled = mapping || !this.loadedMap;
     b.goal.disabled = mapping || !this.relocated;
-    b.pause.disabled = b.resume.disabled = b.stop.disabled = this.mode !== 'navigating';
+    const moving = this.mode === 'navigating' || this.mode === 'patrolling';
+    b.pause.disabled = b.resume.disabled = b.stop.disabled = !moving;
+    const patrolling = this.mode === 'patrolling';
+    b.addpt.disabled = !this.relocated || this.mode !== 'localized';
+    b.loop.disabled = patrolling || this.route.length < 3;
+    b.saveroute.disabled = patrolling || !this.routeDirty || !this.route.length;
+    b.clearroute.disabled = patrolling || !this.route.length;
+    b.patrol.disabled = this.mode !== 'localized' || this.routeDirty || this.route.filter((r) => r.selected).length < 2;
+    b.loop.textContent = this.route.length >= 3 && this.hasEdge(this.route[this.route.length - 1].name, this.route[0].name) ? 'Open loop' : 'Close loop';
+    this.element.querySelectorAll<HTMLInputElement | HTMLSelectElement>('.g1slam-pt input, .g1slam-pt select, .g1slam-lapsin')
+      .forEach((x) => { x.disabled = patrolling; });
+    this.element.querySelectorAll<HTMLButtonElement>('.g1slam-ptdel').forEach((x) => { x.disabled = patrolling; });
     b.reloc.classList.toggle('active', this.pick === 'initial_pose');
     b.goal.classList.toggle('active', this.pick === 'goal');
     this.nameInput.disabled = mapping;
@@ -643,7 +1027,25 @@ function injectStyles(): void {
 .g1slam-logrow.warn { color: #ffcc66; }
 .g1slam-logrow.error { color: #ff8a8a; }
 .g1slam-status[data-mode="mapping"] { color: #4fc3f7; }
-.g1slam-status[data-mode="localized"], .g1slam-status[data-mode="navigating"] { color: #7ddc8b; }
+.g1slam-status[data-mode="localized"], .g1slam-status[data-mode="navigating"], .g1slam-status[data-mode="patrolling"] { color: #7ddc8b; }
+.g1slam-route { display: flex; flex-direction: column; gap: 4px; }
+.g1slam-pt { display: grid; grid-template-columns: auto 1fr auto 52px auto; gap: 6px; align-items: center; padding: 4px 6px;
+  border: 1px solid #2a2d35; border-radius: 8px; font-size: 12px; color: #e6e9ef; }
+.g1slam-pt.active { border-color: #ff9f1a; }
+.g1slam-pttask, .g1slam-ptsecs, .g1slam-lapsin { background: #0f1114; color: #e6e9ef; border: 1px solid #3a3d45; border-radius: 6px;
+  padding: 3px 4px; font-size: 12px; }
+.g1slam-ptsecs { width: 52px; box-sizing: border-box; }
+.g1slam-pt .g1slam-mini { grid-row: auto; padding: 2px 8px; }
+.g1slam-laps { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #cfd5df; }
+.g1slam-lapsin { width: 56px; }
+.g1slam-captures { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.g1slam-capture { display: block; border: 1px solid #3a3d45; border-radius: 6px; overflow: hidden; font-size: 12px; color: #9ec5ff;
+  text-decoration: none; }
+.g1slam-capture.photo img { width: 92px; height: 52px; object-fit: cover; display: block; }
+.g1slam-capture.video { padding: 16px 10px; }
+html[data-theme="light"] .g1slam-pt { color: #1f2430; border-color: #c4cbd6; }
+html[data-theme="light"] .g1slam-pttask, html[data-theme="light"] .g1slam-ptsecs, html[data-theme="light"] .g1slam-lapsin { background: #fff; color: #1f2430; border-color: #c4cbd6; }
+html[data-theme="light"] .g1slam-laps { color: #3a4150; }
 html[data-theme="light"] .g1slam-side { border-left-color: #dde2ea; }
 html[data-theme="light"] .g1slam-side h3 { color: #3a4150; }
 html[data-theme="light"] .g1slam-btn, html[data-theme="light"] .g1slam-mini { background: #fff; color: #1f2430; border-color: #c4cbd6; }

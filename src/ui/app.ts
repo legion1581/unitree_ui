@@ -961,6 +961,7 @@ export class App {
         this.dataHandler?.publish(RTC_TOPIC.WIRELESS_CONTROLLER, { lx, ly, rx, ry }),
       onBack: () => this.goToHub(),
     });
+    if (this.videoStream) this.g1SlamPage.setStream(this.videoStream);
   }
 
   private showBenbenScreen(): void {
@@ -3035,6 +3036,7 @@ export class App {
         this.videoStream = stream;
         this.pipCamera?.setStream(stream);
         this.mappingPage?.setStream(stream);
+        this.g1SlamPage?.setStream(stream);
         if (this.viewMode === 'video' && this.videoBg) {
           this.videoBg.srcObject = stream;
           this.videoBg.style.display = 'block';

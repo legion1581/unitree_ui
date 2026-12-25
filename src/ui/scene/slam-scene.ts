@@ -404,6 +404,46 @@ export class SlamScene {
     this.patrolMarkers = [];
   }
 
+  // ── Patrol route (G1): numbered points + edges, redrawn as a whole ──
+
+  private routeGroup: THREE.Group | null = null;
+
+  /** Draw a patrol route. state: 'off' = not in the patrol (grey), 'on' = selected (green),
+   *  'active' = the point being driven to (orange). Edges join points by name. */
+  setPatrolRoute(points: Array<{ name: string; x: number; y: number; yaw: number; state: 'on' | 'off' | 'active' }>,
+    edges: Array<[string, string]>): void {
+    this.clearPatrolRoute();
+    if (!points.length) return;
+    const g = new THREE.Group();
+    const color = { on: 0x42CF55, off: 0x8a93a3, active: 0xff9f1a } as const;
+    for (const p of points) g.add(this.createPoleMarker(p.x, p.y, p.yaw, color[p.state], p.name));
+    const byName = new Map(points.map(p => [p.name, p]));
+    const seg: number[] = [];
+    for (const [a, b] of edges) {
+      const pa = byName.get(a), pb = byName.get(b);
+      if (pa && pb) seg.push(pa.x, pa.y, 0.03, pb.x, pb.y, 0.03);
+    }
+    if (seg.length) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
+      g.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x42CF55 })));
+    }
+    this.routeGroup = g;
+    this.scene.add(g);
+  }
+
+  clearPatrolRoute(): void {
+    if (!this.routeGroup) return;
+    this.scene.remove(this.routeGroup);
+    this.routeGroup.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.geometry) m.geometry.dispose();
+      const mat = (m as { material?: THREE.Material | THREE.Material[] }).material;
+      if (mat) (Array.isArray(mat) ? mat : [mat]).forEach((x) => { (x as THREE.SpriteMaterial).map?.dispose(); x.dispose(); });
+    });
+    this.routeGroup = null;
+  }
+
   // ── PCD Loading (height-colored) ──
 
   private loadedPcd: THREE.Points | null = null;
