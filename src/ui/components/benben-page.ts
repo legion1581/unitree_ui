@@ -221,10 +221,11 @@ export class BenbenPage {
       f === 'R1' ? '/benben/ic_speech_r1.png'
         : f === 'G1' ? '/benben/ic_speech_g1.png'
           : f === 'H2' ? '/benben/ic_speech_h2.png'
-            : '/benben/ic_speech_dog.png';
+            : f === 'As2' ? '/benben/list_avatar_as2.webp'
+              : '/benben/ic_speech_dog.png';
     this.robotImg = opts.robotImg ?? avatarFor(this.family);
-    // Go2's mascot is "BenBen Dog"; the humanoids just "BenBen".
-    this.title = opts.title ?? (this.family === 'Go2' ? TXT.title : 'BenBen');
+    // The Go app (Go2, As2) calls it "BenBen Dog"; the Explorer humanoids just "BenBen".
+    this.title = opts.title ?? (this.family === 'Go2' || this.family === 'As2' ? TXT.title : 'BenBen');
     // Browser reads replies aloud by default off the robot's own speaker set.
     // Default on for every robot, Go2 included; the toggle still turns it off.
     this.speak = opts.speak ?? true;
@@ -450,6 +451,11 @@ export class BenbenPage {
     this.armReplyTimer(3000);
 
     if (state === 'finish') {
+      // Newer chat_go (agent stream: As2 2.0.2 etc.) sends the whole answer,
+      // or a proxy notice like "Insufficient balance", in the finish message
+      // itself; older builds stream "continue" chunks and an empty finish.
+      // The app shows text of any state, so keep it.
+      if (dtype === 'text' && data.trim() && data !== '\\n') this.appendText(id, data);
       this.image64 = '';
       window.clearTimeout(this.replyTimer);
       this.waiting = false;
@@ -472,20 +478,7 @@ export class BenbenPage {
     }
     if (state === 'continue') {
       if (dtype === 'image_patch') { this.image64 += data.trim(); return; }
-      if (dtype === 'text') {
-        for (let i = this.bubbles.length - 1; i >= 0; i--) {
-          const b = this.bubbles[i];
-          if (b.dog && b.id === id && b.dtype === dtype && id) {
-            b.text += data;
-            this.renderBubbleText(b);
-            this.scrollDown();
-            return;
-          }
-        }
-        if (!data.trim() || data === '\\n') return;
-        this.addBubble({ dog: true, text: data, dtype, id, time: nowTime() });
-        return;
-      }
+      if (dtype === 'text') { this.appendText(id, data); return; }
       if (dtype !== 'image' && dtype !== 'image_finish') return;
     }
     // image / image_finish, and any other state (e.g. Error2): show it.
@@ -499,6 +492,21 @@ export class BenbenPage {
     if (data.trim()) this.addBubble({ dog: true, text: data, dtype: 'text', id, time: nowTime() });
     this.waiting = false;
     this.setState(TXT.instruction);
+  }
+
+  /** Append streamed text to this reply's bubble, or start one. */
+  private appendText(id: string, data: string): void {
+    for (let i = this.bubbles.length - 1; i >= 0; i--) {
+      const b = this.bubbles[i];
+      if (b.dog && b.id === id && b.dtype === 'text' && id) {
+        b.text += data;
+        this.renderBubbleText(b);
+        this.scrollDown();
+        return;
+      }
+    }
+    if (!data.trim() || data === '\\n') return;
+    this.addBubble({ dog: true, text: data, dtype: 'text', id, time: nowTime() });
   }
 
   // ─── chat list ────────────────────────────────────────────────────
