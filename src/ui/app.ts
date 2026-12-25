@@ -529,10 +529,10 @@ export class App {
     }
 
     // BenBen — the robot's chat assistant over chat_go. Go2 is the Go app's
-    // GPT page; R1 and G1 are the Explorer app's gptSpeech, same api_id 1001
+    // GPT page; R1, G1 and H2 are the Explorer app's gptSpeech, same api_id 1001
     // prompt and rt/gptflowfeedback reply, with the humanoid avatar and the
     // browser reading answers aloud.
-    if (cloudApi.connectFamily === 'Go2' || cloudApi.connectFamily === 'R1' || cloudApi.connectFamily === 'G1') {
+    if (cloudApi.connectFamily === 'Go2' || cloudApi.connectFamily === 'R1' || cloudApi.connectFamily === 'G1' || cloudApi.connectFamily === 'H2') {
       const benBtn = document.createElement('button');
       benBtn.className = `hub-btn ${needsWebRTC ? 'hub-btn-disabled' : 'hub-btn-secondary'}`;
       benBtn.innerHTML = `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><circle cx="9" cy="12" r="0.6" fill="currentColor"/><circle cx="12.5" cy="12" r="0.6" fill="currentColor"/><circle cx="16" cy="12" r="0.6" fill="currentColor"/></svg><span>BenBen</span>`;
