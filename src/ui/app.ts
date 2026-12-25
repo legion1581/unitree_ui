@@ -36,12 +36,13 @@ import { ErrorToastHost } from './components/error-toast';
 import { ErrorsPage } from './components/errors-page';
 import { UnistorePage, type StoreRobotEvent, type StoreRobotReply } from './components/unistore-page';
 import { BenbenPage, type GptFeedback } from './components/benben-page';
+import { G1SlamPage, G1_SLAM_TOPIC, G1_SLAM_SUB_TOPICS, type SlamReply } from './components/g1-slam-page';
 import { CalibrationPage } from './components/calibration-page';
 import { AudioRecorder, convertFileToWav } from './audio-recorder';
 import type { WebRTCConnection } from '../connection/webrtc';
 import type { Scene3D } from './scene/scene';
 
-type Screen = 'landing' | 'connection' | 'hub' | 'control' | 'status' | 'services' | 'settings' | 'app-settings' | 'mapping' | 'account' | 'bt' | 'errors' | 'teaching' | 'unistore' | 'calibration' | 'benben';
+type Screen = 'landing' | 'connection' | 'hub' | 'control' | 'status' | 'services' | 'settings' | 'app-settings' | 'mapping' | 'account' | 'bt' | 'errors' | 'teaching' | 'unistore' | 'calibration' | 'benben' | 'g1slam';
 
 /** Translate raw connector errors into user-facing messages. The G1
  *  RockChip accepts a single WebRTC client at a time — 429 on con_ing
@@ -183,6 +184,7 @@ export class App {
   private errorsPage: ErrorsPage | null = null;
   private unistorePage: UnistorePage | null = null;
   private benbenPage: BenbenPage | null = null;
+  private g1SlamPage: G1SlamPage | null = null;
   // action_store (UniStore) requests awaiting a response, by request id.
   private storePending = new Map<number, {
     resolve: (r: StoreRobotReply) => void;
@@ -526,6 +528,17 @@ export class App {
       if (!needsWebRTC) mapBtn.addEventListener('click', () => this.showMappingScreen());
       else mapBtn.disabled = true;
       btnRow.appendChild(mapBtn);
+    }
+
+    // SLAM — G1 only: map building, relocalization and point navigation over the
+    // G1's unitree_slam (head Mid-360), the Explorer app's /newSlam page (EDU).
+    if (cloudApi.connectFamily === 'G1') {
+      const slamBtn = document.createElement('button');
+      slamBtn.className = `hub-btn ${needsWebRTC ? 'hub-btn-disabled' : 'hub-btn-secondary'}`;
+      slamBtn.innerHTML = `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg><span>SLAM</span>`;
+      if (!needsWebRTC) slamBtn.addEventListener('click', () => this.showG1SlamScreen());
+      else slamBtn.disabled = true;
+      btnRow.appendChild(slamBtn);
     }
 
     // BenBen — the robot's chat assistant over chat_go. Go2 and As2 are the Go
@@ -918,6 +931,38 @@ export class App {
     this.errorsPage = new ErrorsPage(this.root, this.errorStore, () => this.goToHub());
   }
 
+  private showG1SlamScreen(): void {
+    this.currentScreen = 'g1slam';
+    this.root.innerHTML = '';
+    this.root.className = 'app-root g1slam-screen';
+    this.btStatusIcon?.setVisible(false); this.themeToggle?.setVisible(true);
+    this.accountStatusIcon?.setVisible(false);
+    this.errorsBadgeFloating?.setVisible(true);
+
+    this.g1SlamPage?.destroy();
+    this.g1SlamPage = new G1SlamPage(this.root, {
+      request: async (apiId: number, data: unknown, timeoutMs?: number): Promise<SlamReply | null> => {
+        const param = data === undefined ? '' : JSON.stringify({ data });
+        const r = await this.awaitResponse(this.publishRequestLogged(G1_SLAM_TOPIC.request, apiId, param,
+          { label: `slam_operate ${apiId}` }), timeoutMs);
+        if (typeof r.data === 'string' && r.data) {
+          try { return JSON.parse(r.data) as SlamReply; } catch { /* fall through */ }
+        }
+        return r.code === 0 ? { succeed: true } : null;
+      },
+      switchService: async (name: string, on: boolean) => {
+        const r = await this.awaitResponse(this.publishRequestLogged(RTC_TOPIC.ROBOT_STATE, 1001,
+          JSON.stringify({ name, switch: on ? 1 : 0 }), { label: `service ${name} ${on ? 'on' : 'off'}` }), 8000);
+        return r.code === 0;
+      },
+      subscribe: (t: string) => this.dataHandler?.subscribe(t),
+      unsubscribe: (t: string) => this.dataHandler?.unsubscribe(t),
+      joystick: (lx: number, ly: number, rx: number, ry: number) =>
+        this.dataHandler?.publish(RTC_TOPIC.WIRELESS_CONTROLLER, { lx, ly, rx, ry }),
+      onBack: () => this.goToHub(),
+    });
+  }
+
   private showBenbenScreen(): void {
     this.currentScreen = 'benben';
     this.root.innerHTML = '';
@@ -1163,6 +1208,8 @@ export class App {
     this.closeUnistore();
     this.benbenPage?.destroy();
     this.benbenPage = null;
+    this.g1SlamPage?.destroy();
+    this.g1SlamPage = null;
     this.mappingPage?.destroy();
     this.mappingPage = null;
     this.accountPage?.destroy();
@@ -1739,6 +1786,11 @@ export class App {
     }
 
     if (!msg.topic || !msg.data) return;
+
+    if (this.g1SlamPage && (G1_SLAM_SUB_TOPICS as readonly string[]).includes(msg.topic)) {
+      this.g1SlamPage.handleTopic(msg.topic, msg.data);
+      return;
+    }
 
     switch (msg.topic) {
       case RTC_TOPIC.GPT_FEEDBACK:
@@ -3315,6 +3367,8 @@ export class App {
     this.closeUnistore();
     this.benbenPage?.destroy();
     this.benbenPage = null;
+    this.g1SlamPage?.destroy();
+    this.g1SlamPage = null;
     this.errorStore.clear();
     this.calibrationPage?.destroy();
     this.calibrationPage = null;

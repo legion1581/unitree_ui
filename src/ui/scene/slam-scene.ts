@@ -83,7 +83,14 @@ export class SlamScene {
   private grid: THREE.GridHelper | null = null;
   private unsubTheme: (() => void) | null = null;
 
-  constructor(canvas: HTMLCanvasElement) {
+  /** robot: 'go2' loads the Go2 model as the robot marker; 'marker' draws a plain
+   *  heading arrow (humanoids). chargeStation: the Go2 dock model at the origin. */
+  private opts: { robot: 'go2' | 'marker'; chargeStation: boolean; cloudZ: number };
+
+  /** cloudZ: lift every point cloud by this much for display (a map whose origin is the
+   *  sensor, e.g. the G1's head lidar 1.2 m up, so its floor lands on the grid). */
+  constructor(canvas: HTMLCanvasElement, opts: { robot?: 'go2' | 'marker'; chargeStation?: boolean; cloudZ?: number } = {}) {
+    this.opts = { robot: opts.robot ?? 'go2', chargeStation: opts.chargeStation ?? true, cloudZ: opts.cloudZ ?? 0 };
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.setPixelRatio(window.devicePixelRatio);
     this.renderer.setClearColor(theme().colors.background);
@@ -125,6 +132,7 @@ export class SlamScene {
     // Filtered point cloud (accumulated map — height-colored)
     const filteredGeo = new THREE.BufferGeometry();
     this.filteredPoints = new THREE.Points(filteredGeo, createHeightMaterial(0.03));
+    this.filteredPoints.position.z = this.opts.cloudZ;
     this.scene.add(this.filteredPoints);
 
     // Laser point cloud (current scan). White on dark; blue on light to stay
@@ -133,6 +141,7 @@ export class SlamScene {
     const laserColor = theme().theme === 'light' ? 0x6879e4 : 0xffffff;
     const laserMat = new THREE.PointsMaterial({ size: 0.05, color: laserColor });
     this.laserPoints = new THREE.Points(laserGeo, laserMat);
+    this.laserPoints.position.z = this.opts.cloudZ;
     this.scene.add(this.laserPoints);
 
     // Robot marker group (holds the Go2 model — visible after localization)
@@ -153,7 +162,7 @@ export class SlamScene {
     this.scene.add(this.groundPlane);
 
     // Load charging station model at origin
-    this.loadChargeStation();
+    if (this.opts.chargeStation) this.loadChargeStation();
 
     // Interaction handlers
     canvas.addEventListener('pointerdown', (e) => this.handlePointerDown(e));
@@ -224,8 +233,15 @@ export class SlamScene {
   showRobot(visible: boolean): void {
     this.robotMarker.visible = visible;
     this.robotVisible = visible;
-    // Load Go2 model on first show
-    if (visible && !this.go2Model) {
+    // Load Go2 model on first show (or a heading arrow for non-Go2 robots)
+    if (visible && this.opts.robot === 'marker' && this.robotMarker.children.length === 0) {
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 1.2, 20),
+        new THREE.MeshStandardMaterial({ color: 0x6879e4, transparent: true, opacity: 0.85 }));
+      body.rotation.x = Math.PI / 2; body.position.z = 0.6;
+      const nose = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.35, 16), new THREE.MeshStandardMaterial({ color: 0xff3d3d }));
+      nose.rotation.z = -Math.PI / 2; nose.position.set(0.32, 0, 0.05);
+      this.robotMarker.add(body, nose);
+    } else if (visible && !this.go2Model && this.opts.robot === 'go2') {
       this.go2Model = new RobotModel(this.robotMarker);
     }
   }
@@ -384,6 +400,7 @@ export class SlamScene {
     const points = loader.parse(data);
     // Apply height-based coloring like APK
     points.material = createHeightMaterial(0.03);
+    points.position.z = this.opts.cloudZ;
     this.loadedPcd = points;
     this.scene.add(points);
 
@@ -401,6 +418,13 @@ export class SlamScene {
       this.loadedPcd.geometry.dispose();
       this.loadedPcd = null;
     }
+  }
+
+  /** Map point (metres, z-up) → client pixel coords of the canvas, e.g. for tests. */
+  worldToScreen(x: number, y: number, z = 0): { x: number; y: number } {
+    const v = new THREE.Vector3(x, y, z).project(this.camera);
+    const r = this.renderer.domElement.getBoundingClientRect();
+    return { x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height };
   }
 
   // ── Click/Drag Interaction ──
