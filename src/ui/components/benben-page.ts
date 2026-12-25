@@ -507,7 +507,7 @@ export class BenbenPage {
     this.bubbles.push(b);
     const row = document.createElement('div');
     row.className = `bb-row ${b.dog ? 'bb-dog' : 'bb-me'}`;
-    const avatar = b.dog ? '<img class="bb-avatar" src="/benben/ic_speech_dog.png" alt="" />' : '<div class="bb-avatar bb-avatar-me"></div>';
+    const avatar = b.dog ? `<img class="bb-avatar" src="${this.robotImg}" alt="" />` : '<div class="bb-avatar bb-avatar-me"></div>';
     row.innerHTML = `${avatar}<div class="bb-col"><div class="bb-time"></div><div class="bb-msg"></div></div>`;
     row.querySelector('.bb-time')!.textContent = b.time;
     const msg = row.querySelector<HTMLElement>('.bb-msg')!;
