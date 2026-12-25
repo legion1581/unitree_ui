@@ -1072,6 +1072,20 @@ export class UnitreeCloudAPI {
     return await this.post('device/wallet', { sn });
   }
 
+  /**
+   * BenBen (GPT) usage report — the Go app's `reportedData` (POST `eae1537f`,
+   * form `data` + `uuid`), sent once per prompt the robot acknowledges.
+   * `data` = RSA(PKCS#1 v1.5, cloud pubKey) of {"type":"gpt","usage":1,"sn":SN};
+   * `uuid` = 32 hex chars. The cloud answers true while the device still has
+   * chat balance.
+   */
+  async reportGptUsage(sn: string): Promise<boolean> {
+    const { rsaEncryptText } = await import('./aes-key-derive');
+    const data = await rsaEncryptText(JSON.stringify({ type: 'gpt', usage: 1, sn }));
+    const uuid = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+    return !!(await this.post<boolean>('eae1537f', { data, uuid }));
+  }
+
   async getDataUsage(sn: string, year: number, month: number): Promise<unknown> {
     return await this.get('device/flow/usage', { sn, year: String(year), month: String(month) });
   }

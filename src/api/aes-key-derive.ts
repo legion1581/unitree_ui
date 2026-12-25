@@ -51,6 +51,13 @@ export function clearCachedAesKey(sn: string): void {
  * accepts an RSA-wrapped SN — `device/bind` and `device/unbind`. Caller
  * passes the result through as the `sn` field.
  */
+/** RSA-encrypt any short text with the cloud public key (the apk's RSAUtil.encodeString). */
+export async function rsaEncryptText(text: string): Promise<string> {
+  const pubKeyB64 = await cloudApi.getPubKey();
+  if (!pubKeyB64) throw new Error('system/pubKey returned empty body');
+  return rsaEncrypt(text, loadPublicKey(pubKeyB64.trim()), 'PKCS1-V1_5');
+}
+
 export async function rsaEncryptSn(sn: string): Promise<string> {
   const sn0 = sn.trim();
   if (!sn0) throw new Error('SN missing');
