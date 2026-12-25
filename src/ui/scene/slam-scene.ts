@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { PCDLoader } from 'three/examples/jsm/loaders/PCDLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 import { RobotModel } from './robot-model';
+import { G1Model } from './g1-model';
 import { theme } from '../theme';
 
 export type ClickMode = 'none' | 'initial_pose' | 'goal' | 'patrol';
@@ -49,6 +51,7 @@ export class SlamScene {
   private robotMarker: THREE.Group;
   robotVisible = false;
   private go2Model: RobotModel | null = null;
+  private g1Model: G1Model | null = null;
 
   // Movement trace
   private tracePositions: number[] = [];
@@ -83,13 +86,14 @@ export class SlamScene {
   private grid: THREE.GridHelper | null = null;
   private unsubTheme: (() => void) | null = null;
 
-  /** robot: 'go2' loads the Go2 model as the robot marker; 'marker' draws a plain
-   *  heading arrow (humanoids). chargeStation: the Go2 dock model at the origin. */
-  private opts: { robot: 'go2' | 'marker'; chargeStation: boolean; cloudZ: number };
+  /** robot: 'go2' loads the Go2 model as the robot marker; 'g1' the G1 (URDF + meshes,
+   *  as the Explorer SLAM page); 'marker' draws a plain heading cylinder.
+   *  chargeStation: the Go2 dock model at the origin. */
+  private opts: { robot: 'go2' | 'g1' | 'marker'; chargeStation: boolean; cloudZ: number };
 
   /** cloudZ: lift every point cloud by this much for display (a map whose origin is the
    *  sensor, e.g. the G1's head lidar 1.2 m up, so its floor lands on the grid). */
-  constructor(canvas: HTMLCanvasElement, opts: { robot?: 'go2' | 'marker'; chargeStation?: boolean; cloudZ?: number } = {}) {
+  constructor(canvas: HTMLCanvasElement, opts: { robot?: 'go2' | 'g1' | 'marker'; chargeStation?: boolean; cloudZ?: number } = {}) {
     this.opts = { robot: opts.robot ?? 'go2', chargeStation: opts.chargeStation ?? true, cloudZ: opts.cloudZ ?? 0 };
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.setPixelRatio(window.devicePixelRatio);
@@ -163,6 +167,13 @@ export class SlamScene {
 
     // Load charging station model at origin
     if (this.opts.chargeStation) this.loadChargeStation();
+    // The G1's silver/metal parts need image-based light (the app loads the same HDR).
+    if (this.opts.robot === 'g1') {
+      new HDRLoader().load('/models/venice_sunset_1k.hdr', (t) => {
+        t.mapping = THREE.EquirectangularReflectionMapping;
+        this.scene.environment = t;
+      });
+    }
 
     // Interaction handlers
     canvas.addEventListener('pointerdown', (e) => this.handlePointerDown(e));
@@ -243,12 +254,15 @@ export class SlamScene {
       this.robotMarker.add(body, nose);
     } else if (visible && !this.go2Model && this.opts.robot === 'go2') {
       this.go2Model = new RobotModel(this.robotMarker);
+    } else if (visible && !this.g1Model && this.opts.robot === 'g1') {
+      this.g1Model = new G1Model(this.robotMarker);
     }
   }
 
   /** Forward motor state to the Go2 model for joint sync */
   updateMotorState(motors: Array<{ q: number }>): void {
     this.go2Model?.updateMotorState(motors);
+    this.g1Model?.updateMotorState(motors);
   }
 
   // ── Movement Trace (comet tail — keeps last MAX_TRACE points) ──
@@ -637,6 +651,7 @@ export class SlamScene {
       this.robotMarker.quaternion.slerp(this.targetQuat, SlamScene.ROT_LERP_PER_FRAME);
     }
 
+    this.g1Model?.tick();
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
   }
@@ -656,6 +671,7 @@ export class SlamScene {
 
   destroy(): void {
     cancelAnimationFrame(this.animId);
+    this.g1Model?.dispose(); this.g1Model = null;
     this.controls.dispose();
     this.renderer.dispose();
     this.unsubTheme?.();

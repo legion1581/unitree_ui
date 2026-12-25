@@ -105,13 +105,28 @@ interface MapEntry { base: string; name: string; date: string; hasTopo: boolean 
 
 const VOXEL = 0.05;
 
+/** Right stick → (rx, ry) as the app's K4: yaw only outside a ±11.25° cone around
+ *  vertical, ry (up/down) only inside ±45° of vertical. x right, y up, both −1…1. */
+function rightStick(x: number, y: number): { rx: number; ry: number } {
+  const p = Math.min(1, Math.hypot(x, y));
+  if (p < 0.02) return { rx: 0, ry: 0 };
+  const e = Math.atan2(x, y);              // 0 = up, +π/2 = right, ±π = down
+  const t = Math.PI / 4;
+  const ae = Math.abs(e);
+  const rx = ae >= t / 4 && ae <= Math.PI - t / 4 ? Math.sin(e) * p : 0;
+  const ry = ae <= t || ae >= Math.PI - t ? Math.cos(e) * p : 0;
+  return { rx, ry };
+}
+
 export class G1SlamPage {
   readonly element: HTMLElement;
   private cb: G1SlamCallbacks;
   private scene: SlamScene;
-  private joy: Joystick | null = null;
+  private joyL: Joystick | null = null;
+  private joyR: Joystick | null = null;
   private joyTimer = 0;
-  private joyVal = { x: 0, y: 0 };
+  private joyL_ = { x: 0, y: 0 };
+  private joyR_ = { x: 0, y: 0 };
 
   private mode: Mode = 'idle';
   private maps: MapEntry[] = [];
@@ -150,7 +165,8 @@ export class G1SlamPage {
         <div class="g1slam-view">
           <canvas class="g1slam-canvas"></canvas>
           <div class="g1slam-pose"></div>
-          <div class="g1slam-joy"></div>
+          <div class="g1slam-joy g1slam-joy-l"></div>
+          <div class="g1slam-joy g1slam-joy-r"></div>
         </div>
         <div class="g1slam-side">
           <section>
@@ -197,15 +213,20 @@ export class G1SlamPage {
     this.element.querySelector('.g1slam-back')!.addEventListener('click', () => void this.exit());
 
     this.scene = new SlamScene(this.element.querySelector('.g1slam-canvas') as HTMLCanvasElement,
-      { robot: 'marker', chargeStation: false, cloudZ: 1.2 });
+      { robot: 'g1', chargeStation: false, cloudZ: 1.2 });
     this.scene.onPoseSet = (mode, x, y, yaw) => void this.onPose(mode, x, y, yaw);
 
-    this.joy = new Joystick(this.element.querySelector('.g1slam-joy') as HTMLElement,
-      (o) => { this.joyVal = o; }, () => { this.joyVal = { x: 0, y: 0 }; this.stopBurst(); });
-    // 50 ms stream while the stick is off-centre (the app's cadence); stick y = forward, x = turn.
+    // Two sticks, as the Explorer SLAM page: left = move (lx sideways, ly forward),
+    // right = turn (rx yaw rate, ry up/down). Streamed together every 50 ms (the app's cadence).
+    const released = () => { if (!this.joyActive()) this.stopBurst(); };
+    this.joyL = new Joystick(this.element.querySelector('.g1slam-joy-l') as HTMLElement,
+      (o) => { this.joyL_ = o; }, () => { this.joyL_ = { x: 0, y: 0 }; released(); });
+    this.joyR = new Joystick(this.element.querySelector('.g1slam-joy-r') as HTMLElement,
+      (o) => { this.joyR_ = o; }, () => { this.joyR_ = { x: 0, y: 0 }; released(); });
     this.joyTimer = window.setInterval(() => {
-      const { x, y } = this.joyVal;
-      if (Math.abs(x) > 0.02 || Math.abs(y) > 0.02) this.cb.joystick(0, y, x, 0);
+      if (!this.joyActive()) return;
+      const { rx, ry } = rightStick(this.joyR_.x, this.joyR_.y);
+      this.cb.joystick(this.joyL_.x, this.joyL_.y, rx, ry);
     }, 50);
 
     this.btn.refresh.onclick = () => void this.refreshMaps();
@@ -221,6 +242,11 @@ export class G1SlamPage {
     // dev builds: expose the scene so the browser e2e can press on map points
     if (import.meta.env.DEV) (window as unknown as { __g1slam?: unknown }).__g1slam = { scene: this.scene, page: this };
     void this.start();
+  }
+
+  private joyActive(): boolean {
+    const off = (v: { x: number; y: number }) => Math.abs(v.x) > 0.02 || Math.abs(v.y) > 0.02;
+    return off(this.joyL_) || off(this.joyR_);
   }
 
   /** Stick released: a remote keeps streaming zeros, so send ten (0.5 s) rather than one. */
@@ -261,6 +287,9 @@ export class G1SlamPage {
     if (this.mode === 'navigating') { await this.cb.request(G1_SLAM_API.stopNav, undefined, 5000); }
     this.cb.onBack();
   }
+
+  /** rt/lf/lowstate motor_state → the G1 model's joints. */
+  updateMotorState(motors: Array<{ q: number }>): void { this.scene.updateMotorState(motors); }
 
   destroy(): void {
     if (this.destroyed) return;
@@ -582,7 +611,9 @@ function injectStyles(): void {
 .g1slam-pose { position: absolute; left: 12px; top: 10px; font: 12px/1.4 ui-monospace, monospace; color: var(--text-2, #9aa3b2);
   background: rgba(15,17,20,.6); padding: 4px 8px; border-radius: 6px; pointer-events: none; }
 .g1slam-pose:empty { display: none; }
-.g1slam-joy { position: absolute; left: 20px; bottom: 20px; }
+.g1slam-joy { position: absolute; bottom: 20px; }
+.g1slam-joy-l { left: 20px; }
+.g1slam-joy-r { right: 20px; }
 .g1slam-side { width: 320px; flex-shrink: 0; overflow-y: auto; padding: 12px 14px; border-left: 1px solid #1a1d23;
   display: flex; flex-direction: column; gap: 14px; }
 .g1slam-side h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: #cfd5df; text-transform: uppercase; letter-spacing: .04em; }

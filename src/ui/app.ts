@@ -1898,6 +1898,7 @@ export class App {
     if (d.motor_state) {
       if (this.scene3d) this.scene3d.robotModel.updateMotorState(d.motor_state);
       if (this.mappingPage) this.mappingPage.updateMotorState(d.motor_state);
+      if (this.g1SlamPage) this.g1SlamPage.updateMotorState(d.motor_state);
       // Go2 lowstate carries 12 real motors followed by zeros; G1 has up to
       // 29 (12 legs + 3 waist + 14 arms). Slice family-aware so the status
       // page sees the full motor set on G1 but stays trim on Go2.
