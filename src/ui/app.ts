@@ -1250,8 +1250,8 @@ export class App {
   }
 
   /**
-   * As2: the LiDAR is an add-on, so the control screen starts as camera only and gets the 3D map
-   * (PIP, tap to swap) once the robot sends one.
+   * As2 (built-in L2 at the front, facing forward): the control screen starts as camera only and
+   * gets the 3D map (PIP, tap to swap) once the robot sends one.
    */
   private as2LidarMounting = false;
   /** Control screen on which the 3D view failed (no WebGL): not tried again there. */
@@ -1283,8 +1283,8 @@ export class App {
     // view. Skip Scene3D / Go2.glb load; mount the fullscreen video bg
     // immediately and lock viewMode to 'video' so the rest of the UI
     // (toggle, PIP) doesn't try to swap with a non-existent canvas.
-    // H2 has no 3D model in the Explorer either; As2 adds the 3D map later, if it
-    // has a LiDAR (showAs2Lidar).
+    // H2 has no 3D model in the Explorer either; As2 adds the 3D map with the
+    // first LiDAR data (showAs2Lidar).
     if (cloudApi.connectFamily !== 'Go2') {
       this.viewMode = 'video';
       this.videoBg = document.createElement('video');
@@ -1588,8 +1588,8 @@ export class App {
       this.dataHandler.subscribe(RTC_TOPIC.MAIN_BOARD_STATE);
     } else if (cloudApi.connectFamily === 'As2') {
       // As2 follows the Explorer's A2 path: battery + mainboard on their own
-      // topics, plus the second pack on secondary_bmsstate. An add-on LiDAR
-      // (Unitree L2, Mid-360, JT128) is started by the robot itself: its
+      // topics, plus the second pack on secondary_bmsstate. The LiDAR
+      // (built-in L2; the driver also takes Mid-360 and JT128) is started by the robot itself: its
       // driver ignores rt/utlidar/switch and sends no robot_pose, the pose
       // comes with the sport mode state.
       this.dataHandler.subscribe(RTC_TOPIC.BMS_STATE);

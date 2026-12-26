@@ -186,7 +186,7 @@ export class SettingsPage {
       navigation.appendChild(this.buildToggleSection(
         'LiDAR',
         isGo2 ? 'Stream MID-360 point cloud data (also drives the SLAM scene).'
-          : 'Show the 3D map from an add-on LiDAR.',
+          : 'Show the 3D map from the front LiDAR.',
         this.state.lidarOn,
         (on) => {
           this.state.lidarOn = on;

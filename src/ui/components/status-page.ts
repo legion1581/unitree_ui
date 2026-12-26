@@ -579,8 +579,7 @@ export class StatusPage {
 
     // LiDAR — Go2 and As2. G1's webview doesn't surface LiDAR/SLAM UI, and
     // its lowstate doesn't carry a lidarState payload, so the section
-    // would just sit on "Waiting for LiDAR state..." indefinitely. As2: an
-    // add-on, so the section stays hidden until its state arrives.
+    // would just sit on "Waiting for LiDAR state..." indefinitely.
     if (family === 'Go2' || family === 'As2') {
       this.lidarBody = document.createElement('div');
       this.lidarBody.className = 'status-section-body';
@@ -592,7 +591,6 @@ export class StatusPage {
       lidarWait.appendChild(lidarWaitLabel);
       this.lidarBody.appendChild(lidarWait);
       const lidarSection = this.buildSection('LiDAR', [], this.lidarBody);
-      if (family === 'As2') lidarSection.style.display = 'none';
       content.appendChild(lidarSection);
     }
   }
@@ -839,7 +837,6 @@ export class StatusPage {
       if (keys.length !== this.lidarKeys.length || keys.some((k, i) => k !== this.lidarKeys[i])) {
         // Clear the "Waiting..." placeholder on first data
         if (this.lidarKeys.length === 0) {
-          if (this.lidarBody.parentElement) this.lidarBody.parentElement.style.display = '';
           this.lidarBody.innerHTML = '';
         }
         // Add rows for any new keys
