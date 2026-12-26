@@ -1,11 +1,11 @@
-name: Android release
+name: Release
 
 on:
   release:
     types: [published]
 
 permissions:
-  contents: write   # attach the APK to the release
+  contents: write   # attach files to the release
 
 jobs:
   apk:
@@ -58,3 +58,32 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" "unitree-ui-$TAG.apk" --clobber
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Check that the tag matches package.json
+        run: |
+          version="v$(node -p "require('./package.json').version")"
+          if [ "$version" != "$TAG" ]; then
+            echo "::error::Release tag is $TAG but package.json says $version"
+            exit 1
+          fi
+
+      - run: npm ci
+      - run: npm run web:zip
+
+      - name: Attach the web version to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "unitree-ui-web-$TAG.zip" --clobber

@@ -6,3 +6,5 @@ tests/
 node_modules/
 dist/
 server/.venv/
+/build/
+/unitree-ui-web-v*.zip

@@ -1,12 +1,13 @@
 # Unitree WebRTC UI
 
-A browser-based control interface for **Unitree Go2**, **As2**, **G1**, **R1** and **H2** robots, communicating over the same WebRTC connection the official mobile apps use. No jailbreak, no firmware modification, no phone app required.
+A control interface for **Unitree Go2**, **As2**, **G1**, **R1** and **H2** robots that runs **in your browser** or as an **Android app**, communicating over the same WebRTC connection the official mobile apps use. No jailbreak, no firmware modification, no phone app required.
 
 Built with TypeScript, Three.js, and Vite.
 
 [![Version](https://img.shields.io/github/v/release/legion1581/unitree_ui?label=version&color=blue)](https://github.com/legion1581/unitree_ui/releases/latest)
 [![Models](https://img.shields.io/badge/models-Go2%20%7C%20As2%20%7C%20R1%20%7C%20G1%20%7C%20H2-blueviolet)](#supported-robots)
 ![Status](https://img.shields.io/badge/status-stable-brightgreen)
+[![Runs on](https://img.shields.io/badge/runs%20on-Web%20%7C%20Android-brightgreen)](#quick-start)
 ![Browser](https://img.shields.io/badge/tested-Chrome-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-yellow.svg)
 
@@ -81,6 +82,30 @@ Explorer account as G1 / R1 and use the per-device AES key on the LAN.
 
 ## Quick Start
 
+Both versions have the same features and the same version number. Downloads are on the [latest release](https://github.com/legion1581/unitree_ui/releases/latest) page.
+
+| | Download | Needs |
+|---|---|---|
+| **Web** | `unitree-ui-web-vX.Y.Z.zip`, or clone this repo | Node.js and Chrome |
+| **Android** | `unitree-ui-vX.Y.Z.apk` | Android 7 or newer |
+
+### Web, from the zip
+
+Unzip it, then in that folder:
+
+```bash
+node server.mjs          # open http://localhost:5173
+node server.mjs --host   # also reachable from other devices on your network
+```
+
+The page needs this small local server to reach the robot and the Unitree cloud, so opening `index.html` directly won't work. Bluetooth is optional and needs Python 3; the steps are in the zip's `README.txt`.
+
+### Android
+
+Download the APK and open it on the device. Android asks once for permission to install from that source. A new version installs over the old one and keeps your settings. Bluetooth works without a separate server. Details: [Android app](docs/android.md).
+
+### Web, from source
+
 ```bash
 git clone https://github.com/legion1581/unitree_ui.git
 cd unitree_ui
@@ -104,7 +129,9 @@ npm run build && npm run preview
 
 ### Prerequisites
 
-- Node.js ≥ 18, npm ≥ 9
+For the web version:
+
+- Node.js ≥ 18.3 (npm ≥ 9 to run from source)
 - Chrome (Firefox is experimental, Safari untested)
 - A Unitree Go2, As2, G1, R1 or H2 robot
 
@@ -142,6 +169,7 @@ npm run build && npm run preview
 | [BLE Remote Control](docs/remote-control.md) | Frame layout, axes/buttons mapping, WebRTC relay |
 | [SLAM](docs/slam.md) | Mapping → Localization → Navigation flow, patrol, auto-dock |
 | [LiDAR](docs/lidar.md) | Point cloud decoding pipeline |
+| [Android app](docs/android.md) | Building, releasing, what runs natively |
 
 ## Project Structure
 
@@ -154,7 +182,10 @@ src/
   ui/
     components/     # Action bar, PIP camera, status/services/account pages, nav bar
     scene/          # Three.js scene, robot model, voxel map
-  proxy-plugin.ts   # Vite plugin: robot proxy, scanner, cloud API, BLE API proxy
+  platform/         # What differs between the browser and Android: HTTP, scan, Bluetooth, files
+  proxy-plugin.ts   # Robot proxy, scanner, cloud API, BLE API proxy (Vite plugin)
+  web-server.ts     # The same without Vite, for the release zip
+android/            # Android app (Capacitor)
 public/
   icons/            # Action and mode SVG icons
   sprites/          # UI sprites and backgrounds

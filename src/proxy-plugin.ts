@@ -107,6 +107,205 @@ function scanForRobots(family: string, timeoutMs = DEFAULT_SCAN_TIMEOUT, sn?: st
   });
 }
 
+// ── Request handler ──
+
+/** Serves the scanner and the robot, cloud and BLE proxies; anything else goes to `next`. */
+export function handleProxy(req: http.IncomingMessage, res: http.ServerResponse, next: () => void): void {
+  const url = new URL(req.url || '/', 'http://localhost');
+
+  if (url.pathname === '/scan' && req.method === 'GET') {
+    const timeout = parseInt(url.searchParams.get('timeout') || String(DEFAULT_SCAN_TIMEOUT), 10);
+    const family = url.searchParams.get('family') || 'Go2';
+    const sn = url.searchParams.get('sn') || undefined;
+    console.log(`[scanner] Scan requested (family=${family}, timeout=${timeout}ms${sn ? `, sn=${sn}` : ''})`);
+
+    scanForRobots(family, timeout, sn)
+      .then((robots) => {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ robots }));
+      })
+      .catch((err) => {
+        res.statusCode = 500;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ error: (err as Error).message }));
+      });
+    return;
+  }
+
+  // Proxy BLE server API (Python FastAPI on port 5051)
+  if (url.pathname.startsWith('/ble-api/')) {
+    const targetPath = req.url!.replace('/ble-api', '');
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      const headers: Record<string, string> = {};
+      for (const [key, val] of Object.entries(req.headers)) {
+        if (typeof val === 'string' && key !== 'host' && key !== 'origin' && key !== 'referer') {
+          headers[key] = val;
+        }
+      }
+      if (body.length > 0) {
+        headers['content-length'] = body.length.toString();
+      }
+
+      const proxyReq = http.request(
+        { hostname: '127.0.0.1', port: 5051, path: targetPath, method: req.method, headers },
+        (proxyRes) => {
+          res.statusCode = proxyRes.statusCode ?? 500;
+          if (proxyRes.headers['content-type']) res.setHeader('Content-Type', proxyRes.headers['content-type']);
+          proxyRes.pipe(res);
+        },
+      );
+      proxyReq.on('error', (err) => {
+        res.statusCode = 502;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ error: `BLE server not running: ${err.message}. Start with: python3 server/ble_server.py` }));
+      });
+      if (body.length > 0) proxyReq.end(body);
+      else proxyReq.end();
+    });
+    return;
+  }
+
+  // Proxy Unitree cloud API requests to avoid CORS
+  if (url.pathname.startsWith('/unitree-api/')) {
+    const targetPath = req.url!.replace('/unitree-api', '');
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      const headers: Record<string, string> = {};
+      // Forward all custom headers
+      for (const [key, val] of Object.entries(req.headers)) {
+        if (typeof val === 'string' && key !== 'host' && key !== 'origin' && key !== 'referer') {
+          headers[key] = val;
+        }
+      }
+      if (body.length > 0) {
+        headers['content-length'] = body.length.toString();
+      }
+
+      // Region selector: client sends `X-Unitree-Region: cn` to hit the
+      // mainland-China endpoint, anything else (or absent) defaults to
+      // the global endpoint. The header is consumed by the proxy and
+      // stripped before forwarding upstream.
+      const region = (headers['x-unitree-region'] || '').toLowerCase();
+      // Service selector: `X-Unitree-Host: unistore` routes to the
+      // UniStore API (Explorer 2.3.0 StoreFlowApi). Fixed allowlist, so
+      // the proxy can't be pointed at an arbitrary host.
+      const service = (headers['x-unitree-host'] || '').toLowerCase();
+      const hostname = cloudHostname(region, service);
+      delete headers['x-unitree-region'];
+      delete headers['x-unitree-host'];
+
+      // Set User-Agent to match Android app (EdgeOne WAF blocks Node defaults)
+      headers['user-agent'] = CLOUD_USER_AGENT;
+      // Ask for identity encoding — we don't want the server to gzip/deflate
+      // the body. Some endpoints return raw compressed bytes without sending
+      // the proper Content-Encoding header, which makes the browser parse
+      // them as binary JSON. Forcing identity avoids the ambiguity.
+      headers['accept-encoding'] = 'identity';
+      // Remove headers that leak browser/proxy origin or bloat the request
+      delete headers['sec-fetch-site'];
+      delete headers['sec-fetch-mode'];
+      delete headers['sec-fetch-dest'];
+      delete headers['sec-ch-ua'];
+      delete headers['sec-ch-ua-mobile'];
+      delete headers['sec-ch-ua-platform'];
+      // Never forward browser cookies — they are unrelated to the upstream
+      // API (which uses the Token header for auth) and can cause nginx to
+      // reject the request with "400 Request Header Or Cookie Too Large".
+      delete headers['cookie'];
+
+      const proxyReq = https.request(
+        {
+          hostname,
+          port: 443,
+          path: targetPath,
+          method: req.method,
+          headers,
+        },
+        (proxyRes) => {
+          res.statusCode = proxyRes.statusCode ?? 500;
+          // Forward ALL response headers (previously only content-type was
+          // forwarded, which dropped Content-Encoding — causing the browser
+          // to see compressed bytes without knowing to decompress them)
+          for (const [key, val] of Object.entries(proxyRes.headers)) {
+            if (val === undefined) continue;
+            // Skip hop-by-hop headers that shouldn't be forwarded
+            const k = key.toLowerCase();
+            if (k === 'transfer-encoding' || k === 'connection') continue;
+            res.setHeader(key, val as string | string[]);
+          }
+          proxyRes.pipe(res);
+        },
+      );
+
+      proxyReq.on('error', (err) => {
+        res.statusCode = 502;
+        res.end(`Proxy error: ${err.message}`);
+      });
+
+      if (body.length > 0) {
+        proxyReq.end(body);
+      } else {
+        proxyReq.end();
+      }
+    });
+    return;
+  }
+
+  if (!req.url?.startsWith('/robot-api/')) {
+    return next();
+  }
+
+  const targetHost = req.headers['x-robot-host'] as string;
+  if (!targetHost) {
+    res.statusCode = 400;
+    res.end('Missing X-Robot-Host header');
+    return;
+  }
+
+  const path = req.url.replace('/robot-api', '');
+  const [host, portStr] = targetHost.split(':');
+  const port = parseInt(portStr, 10);
+
+  const chunks: Buffer[] = [];
+  req.on('data', (chunk: Buffer) => chunks.push(chunk));
+  req.on('end', () => {
+    const body = Buffer.concat(chunks);
+
+    const headers: Record<string, string> = {};
+    if (body.length > 0) {
+      headers['Content-Type'] = req.headers['content-type'] || 'application/json';
+      headers['Content-Length'] = body.length.toString();
+    }
+
+    const proxyReq = http.request(
+      { hostname: host, port, path, method: req.method, headers },
+      (proxyRes) => {
+        res.statusCode = proxyRes.statusCode ?? 500;
+        if (proxyRes.headers['content-type']) {
+          res.setHeader('Content-Type', proxyRes.headers['content-type']);
+        }
+        proxyRes.pipe(res);
+      },
+    );
+
+    proxyReq.on('error', (err) => {
+      res.statusCode = 502;
+      res.end(`Proxy error: ${err.message}`);
+    });
+
+    if (body.length > 0) {
+      proxyReq.end(body);
+    } else {
+      proxyReq.end();
+    }
+  });
+}
+
 // ── Vite Plugin ──
 
 export function robotProxyPlugin(): Plugin {
@@ -133,202 +332,10 @@ export function robotProxyPlugin(): Plugin {
         }
       };
 
-      // Handle /scan requests directly (no separate scanner process needed)
-      server.middlewares.use((req, res, next) => {
-        const url = new URL(req.url || '/', 'http://localhost');
-
-        if (url.pathname === '/scan' && req.method === 'GET') {
-          const timeout = parseInt(url.searchParams.get('timeout') || String(DEFAULT_SCAN_TIMEOUT), 10);
-          const family = url.searchParams.get('family') || 'Go2';
-          const sn = url.searchParams.get('sn') || undefined;
-          console.log(`[scanner] Scan requested (family=${family}, timeout=${timeout}ms${sn ? `, sn=${sn}` : ''})`);
-
-          scanForRobots(family, timeout, sn)
-            .then((robots) => {
-              res.setHeader('Content-Type', 'application/json');
-              res.end(JSON.stringify({ robots }));
-            })
-            .catch((err) => {
-              res.statusCode = 500;
-              res.setHeader('Content-Type', 'application/json');
-              res.end(JSON.stringify({ error: (err as Error).message }));
-            });
-          return;
-        }
-
-        // Proxy BLE server API (Python FastAPI on port 5051)
-        if (url.pathname.startsWith('/ble-api/')) {
-          const targetPath = req.url!.replace('/ble-api', '');
-          const chunks: Buffer[] = [];
-          req.on('data', (chunk: Buffer) => chunks.push(chunk));
-          req.on('end', () => {
-            const body = Buffer.concat(chunks);
-            const headers: Record<string, string> = {};
-            for (const [key, val] of Object.entries(req.headers)) {
-              if (typeof val === 'string' && key !== 'host' && key !== 'origin' && key !== 'referer') {
-                headers[key] = val;
-              }
-            }
-            if (body.length > 0) {
-              headers['content-length'] = body.length.toString();
-            }
-
-            const proxyReq = http.request(
-              { hostname: '127.0.0.1', port: 5051, path: targetPath, method: req.method, headers },
-              (proxyRes) => {
-                res.statusCode = proxyRes.statusCode ?? 500;
-                if (proxyRes.headers['content-type']) res.setHeader('Content-Type', proxyRes.headers['content-type']);
-                proxyRes.pipe(res);
-              },
-            );
-            proxyReq.on('error', (err) => {
-              res.statusCode = 502;
-              res.setHeader('Content-Type', 'application/json');
-              res.end(JSON.stringify({ error: `BLE server not running: ${err.message}. Start with: python3 server/ble_server.py` }));
-            });
-            if (body.length > 0) proxyReq.end(body);
-            else proxyReq.end();
-          });
-          return;
-        }
-
-        // Proxy Unitree cloud API requests to avoid CORS
-        if (url.pathname.startsWith('/unitree-api/')) {
-          const targetPath = req.url!.replace('/unitree-api', '');
-          const chunks: Buffer[] = [];
-          req.on('data', (chunk: Buffer) => chunks.push(chunk));
-          req.on('end', () => {
-            const body = Buffer.concat(chunks);
-            const headers: Record<string, string> = {};
-            // Forward all custom headers
-            for (const [key, val] of Object.entries(req.headers)) {
-              if (typeof val === 'string' && key !== 'host' && key !== 'origin' && key !== 'referer') {
-                headers[key] = val;
-              }
-            }
-            if (body.length > 0) {
-              headers['content-length'] = body.length.toString();
-            }
-
-            // Region selector: client sends `X-Unitree-Region: cn` to hit the
-            // mainland-China endpoint, anything else (or absent) defaults to
-            // the global endpoint. The header is consumed by the proxy and
-            // stripped before forwarding upstream.
-            const region = (headers['x-unitree-region'] || '').toLowerCase();
-            // Service selector: `X-Unitree-Host: unistore` routes to the
-            // UniStore API (Explorer 2.3.0 StoreFlowApi). Fixed allowlist, so
-            // the proxy can't be pointed at an arbitrary host.
-            const service = (headers['x-unitree-host'] || '').toLowerCase();
-            const hostname = cloudHostname(region, service);
-            delete headers['x-unitree-region'];
-            delete headers['x-unitree-host'];
-
-            // Set User-Agent to match Android app (EdgeOne WAF blocks Node defaults)
-            headers['user-agent'] = CLOUD_USER_AGENT;
-            // Ask for identity encoding — we don't want the server to gzip/deflate
-            // the body. Some endpoints return raw compressed bytes without sending
-            // the proper Content-Encoding header, which makes the browser parse
-            // them as binary JSON. Forcing identity avoids the ambiguity.
-            headers['accept-encoding'] = 'identity';
-            // Remove headers that leak browser/proxy origin or bloat the request
-            delete headers['sec-fetch-site'];
-            delete headers['sec-fetch-mode'];
-            delete headers['sec-fetch-dest'];
-            delete headers['sec-ch-ua'];
-            delete headers['sec-ch-ua-mobile'];
-            delete headers['sec-ch-ua-platform'];
-            // Never forward browser cookies — they are unrelated to the upstream
-            // API (which uses the Token header for auth) and can cause nginx to
-            // reject the request with "400 Request Header Or Cookie Too Large".
-            delete headers['cookie'];
-
-            const proxyReq = https.request(
-              {
-                hostname,
-                port: 443,
-                path: targetPath,
-                method: req.method,
-                headers,
-              },
-              (proxyRes) => {
-                res.statusCode = proxyRes.statusCode ?? 500;
-                // Forward ALL response headers (previously only content-type was
-                // forwarded, which dropped Content-Encoding — causing the browser
-                // to see compressed bytes without knowing to decompress them)
-                for (const [key, val] of Object.entries(proxyRes.headers)) {
-                  if (val === undefined) continue;
-                  // Skip hop-by-hop headers that shouldn't be forwarded
-                  const k = key.toLowerCase();
-                  if (k === 'transfer-encoding' || k === 'connection') continue;
-                  res.setHeader(key, val as string | string[]);
-                }
-                proxyRes.pipe(res);
-              },
-            );
-
-            proxyReq.on('error', (err) => {
-              res.statusCode = 502;
-              res.end(`Proxy error: ${err.message}`);
-            });
-
-            if (body.length > 0) {
-              proxyReq.end(body);
-            } else {
-              proxyReq.end();
-            }
-          });
-          return;
-        }
-
-        if (!req.url?.startsWith('/robot-api/')) {
-          return next();
-        }
-
-        const targetHost = req.headers['x-robot-host'] as string;
-        if (!targetHost) {
-          res.statusCode = 400;
-          res.end('Missing X-Robot-Host header');
-          return;
-        }
-
-        const path = req.url.replace('/robot-api', '');
-        const [host, portStr] = targetHost.split(':');
-        const port = parseInt(portStr, 10);
-
-        const chunks: Buffer[] = [];
-        req.on('data', (chunk: Buffer) => chunks.push(chunk));
-        req.on('end', () => {
-          const body = Buffer.concat(chunks);
-
-          const headers: Record<string, string> = {};
-          if (body.length > 0) {
-            headers['Content-Type'] = req.headers['content-type'] || 'application/json';
-            headers['Content-Length'] = body.length.toString();
-          }
-
-          const proxyReq = http.request(
-            { hostname: host, port, path, method: req.method, headers },
-            (proxyRes) => {
-              res.statusCode = proxyRes.statusCode ?? 500;
-              if (proxyRes.headers['content-type']) {
-                res.setHeader('Content-Type', proxyRes.headers['content-type']);
-              }
-              proxyRes.pipe(res);
-            },
-          );
-
-          proxyReq.on('error', (err) => {
-            res.statusCode = 502;
-            res.end(`Proxy error: ${err.message}`);
-          });
-
-          if (body.length > 0) {
-            proxyReq.end(body);
-          } else {
-            proxyReq.end();
-          }
-        });
-      });
+      server.middlewares.use(handleProxy);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(handleProxy);
     },
   };
 }

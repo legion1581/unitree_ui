@@ -26,8 +26,9 @@ npm version 2.0.2 --no-git-tag-version   # commit and push this to main
 gh release create v2.0.2 --generate-notes
 ```
 
-Publishing a release runs `.github/workflows/android-release.yml`, which builds a signed APK and attaches it. It stops
-if the tag doesn't match `package.json`. It needs these repository secrets:
+Publishing a release runs `.github/workflows/release.yml`, which builds a signed APK and the web version's zip
+(`npm run web:zip`) and attaches both. It stops if the tag doesn't match `package.json`. The APK needs these repository
+secrets:
 
 | Secret | |
 |---|---|

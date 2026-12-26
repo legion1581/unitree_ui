@@ -12,6 +12,7 @@
     "scanner": "node server/scanner.mjs",
     "build": "tsc && vite build",
     "preview": "vite preview",
+    "web:zip": "npm run build && node scripts/web-zip.mjs",
     "android:sync": "npm run build && npx -y -p node@22 node node_modules/@capacitor/cli/bin/capacitor sync android",
     "android:build": "npm run android:sync && cd android && ./gradlew assembleDebug"
   },
