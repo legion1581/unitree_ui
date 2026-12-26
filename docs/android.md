@@ -17,6 +17,27 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 `npm run android:sync` only refreshes the web build, for use with Android Studio. Capacitor's CLI needs Node 22; the
 scripts run it through `npx`, so the installed Node version doesn't matter.
 
+## Releases
+
+The version is `version` in `package.json`; the app, its `versionCode` and Settings → About all read it.
+
+```bash
+npm version 2.0.2 --no-git-tag-version   # commit and push this to main
+gh release create v2.0.2 --generate-notes
+```
+
+Publishing a release runs `.github/workflows/android-release.yml`, which builds a signed APK and attaches it. It stops
+if the tag doesn't match `package.json`. It needs these repository secrets:
+
+| Secret | |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | the keystore file, `base64 -w0` |
+| `ANDROID_KEYSTORE_PASSWORD` | password of the store and the key |
+| `ANDROID_KEY_ALIAS` | key alias |
+
+Keep a backup of the keystore: Android only installs an update signed with the same key. Local debug builds are signed
+with another key, so uninstall one before installing the other.
+
 ## How it works
 
 Everything a web page can't do goes through `src/platform`:

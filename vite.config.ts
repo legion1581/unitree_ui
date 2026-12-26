@@ -1,8 +1,10 @@
 import { defineConfig } from 'vite';
 import { robotProxyPlugin } from './src/proxy-plugin';
+import { version } from './package.json';
 
 export default defineConfig({
   root: '.',
+  define: { __APP_VERSION__: JSON.stringify(version) },
   build: {
     outDir: 'dist',
   },

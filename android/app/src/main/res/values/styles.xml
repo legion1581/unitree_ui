@@ -13,6 +13,8 @@
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
+        <!-- Shows beside the camera cutout; same as the page background. -->
+        <item name="android:windowBackground">#0f1114</item>
     </style>
 
 

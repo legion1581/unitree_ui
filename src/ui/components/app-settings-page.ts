@@ -61,6 +61,14 @@ export class AppSettingsPage {
     }
     content.appendChild(logging);
 
+    // ── About ──────────────────────────────────────────────────────────
+    const about = this.buildCategory('About');
+    const version = document.createElement('div');
+    version.className = 'settings-section';
+    version.innerHTML = `<div class="settings-title">Version</div><div class="settings-version">v${__APP_VERSION__}</div>`;
+    about.appendChild(version);
+    content.appendChild(about);
+
     this.container.appendChild(content);
     parent.appendChild(this.container);
   }
