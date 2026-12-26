@@ -563,9 +563,11 @@ export class BtPage {
 
     const applyRow = document.createElement('div');
     applyRow.style.cssText = 'display:flex;gap:6px;margin-top:6px;';
+    let applying = false;
     const applyBtn = this.button('Apply WiFi', async () => {
       const ssid = ssidInput.input.value.trim();
       if (!ssid) { wifiStatus.textContent = 'SSID required'; wifiStatus.style.color = '#ef5350'; return; }
+      applying = true;
       applyBtn.disabled = true;
       applyBtn.textContent = 'Applying...';
       wifiStatus.textContent = 'Sending...';
@@ -578,14 +580,14 @@ export class BtPage {
         wifiStatus.textContent = 'Awaiting connection...';
       }, 4000);
       try {
-        const resp = await this.fetchJSON<{ success: boolean; details: Record<string, boolean>; error: string | null }>('/wifi', {
+        const resp = await this.fetchJSON<{ success: boolean; details: Record<string, boolean>; error: string | null; note?: string }>('/wifi', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ssid, password: pwdInput.input.value, ap_mode: apMode, country: countrySelect.select.value }),
-        }, 60000);
+        }, 80000);
         if (resp.success) {
-          wifiStatus.textContent = 'WiFi configured';
-          wifiStatus.style.color = '#66bb6a';
+          wifiStatus.textContent = resp.note ?? 'WiFi configured';
+          wifiStatus.style.color = resp.note ? '#ff9800' : '#66bb6a';
         } else if (resp.error) {
           // The backend already mapped the failed step + result code to a
           // human message — prefer it over the raw key list.
@@ -612,8 +614,9 @@ export class BtPage {
         wifiStatus.style.color = '#ef5350';
       } finally {
         clearTimeout(awaitTimer);
-        applyBtn.disabled = false;
+        applying = false;
         applyBtn.textContent = 'Apply WiFi';
+        this.refreshWifiGate();
       }
     });
     applyBtn.style.cssText += 'flex:1;padding:6px 10px;';
@@ -640,6 +643,7 @@ export class BtPage {
       [ssidInput.input, pwdInput.input, countrySelect.select, applyBtn].forEach((el) => {
         (el as HTMLInputElement | HTMLSelectElement | HTMLButtonElement).disabled = !enabled;
       });
+      if (applying) applyBtn.disabled = true;
       [ssidInput.wrap, pwdInput.wrap, countrySelect.wrap, applyBtn].forEach((el) => {
         (el as HTMLElement).style.opacity = dim;
       });
@@ -737,7 +741,7 @@ export class BtPage {
     if (candidate) input.value = candidate;
 
     const listeners: Array<(ready: boolean) => void> = [];
-    let lastReady = false;
+    let lastKey = '';
     // We always POST the key on transition-to-ready (initial pre-fill or
     // user edit) AND always refresh /info afterwards. The earlier guard
     // that skipped refreshInfo on initial pre-fill was wrong — without
@@ -746,6 +750,8 @@ export class BtPage {
     const refresh = (): void => {
       const v = input.value.trim();
       const ready = /^[0-9a-fA-F]{32}$/.test(v);
+      const key = ready ? v.toLowerCase() : '';
+      if (ready && key === lastKey) return;
       if (ready) {
         status.textContent = '✓ ready';
         status.style.color = '#66bb6a';
@@ -756,8 +762,8 @@ export class BtPage {
         status.textContent = `${v.length}/32`;
         status.style.color = '#ff9800';
       }
-      if (ready !== lastReady) {
-        lastReady = ready;
+      if (key !== lastKey) {
+        lastKey = key;
         if (ready) {
           try { setCachedAesKey('_last', v.toLowerCase()); } catch { /* private mode */ }
           (async () => {
@@ -830,7 +836,7 @@ export class BtPage {
 
     return {
       wrap,
-      isReady: () => lastReady,
+      isReady: () => lastKey !== '',
       onChange: (cb) => { listeners.push(cb); },
     };
   }

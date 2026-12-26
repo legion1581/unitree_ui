@@ -305,6 +305,17 @@ Each step waits for a success response before proceeding. The password step has 
 
 > **Security note (CVE-2025-35027):** On Go2 firmware up to and including 1.1.11, the robot passes SSID and password to shell scripts via `system()` without sanitization, allowing command injection.
 
+### Result
+
+The `0x06` reply only means the settings were accepted. The robot reports the outcome separately, once it has finished:
+
+| Mode | Opcode | Result byte |
+|---|---|---|
+| Station | `0x08` | `0x00` = joined, `0x01` = failed. A failure can take about 35 s to arrive |
+| Access point | `0x07` | `0x01` = started |
+
+In station mode this is the opposite of V3, where `0x01` means joined. Some firmware answers `GET_AP_MAC` with opcode `0x09` instead of `0x07`.
+
 ---
 
 ## Quick Reference

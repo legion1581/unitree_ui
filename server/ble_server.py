@@ -49,6 +49,13 @@ _current_adapter = DEFAULT_ADAPTER
 V3_MAGIC = bytes([0x00, 0x55, 0x54, 0x32, 0x35])  # "\x00UT25"
 
 
+# Station mode result codes. Also in src/platform/ble/robot.ts.
+V3_JOIN_ERRORS = {
+    0x03: "The network refused the robot. Check the password and try again",
+    0x04: "The robot can't find this network. Check the name and the distance to the router",
+}
+
+
 class Cmd(IntEnum):
     HANDSHAKE  = 0x01
     GET_SN     = 0x02
@@ -215,6 +222,8 @@ class BLESession:
         # that aren't magic-prefixed are GCM-decrypted with this key and
         # routed through the V1/V2 dispatcher.
         self.aes_key: Optional[bytes] = None
+        # The robot forgets the unlock after a plain F1/F2 query.
+        self.unlocked = False
         # SN bytes extracted from the F1 frame's payload (bytes 12 onward,
         # length-prefixed). Truncated to whatever the BLE MTU allowed —
         # default MTU=23 caps it at the first 7 chars. After we negotiate
@@ -440,6 +449,7 @@ class BLESession:
         self.v3_results.clear()
         self.v3_version = None
         self.aes_key = None
+        self.unlocked = False
         self.f1_sn_partial = ""
         self.sn_gcm = None
         self.sn_v1v2 = None
@@ -559,6 +569,7 @@ class BLESession:
              `GET_SN` / `GET_AP_MAC` / `WIFI_*`.
 
         Returns False on timeout at any step (caller can retry)."""
+        self.unlocked = False
         if self.aes_key is None or not self.connected:
             return False
 
@@ -591,10 +602,15 @@ class BLESession:
         r = self.response
         if r and len(r) >= 4 and r[0] == 0x51 and r[2] == 0x0c:
             ok = (r[3] == 0x01)
+            self.unlocked = ok
             log.info(f"V3 handshake complete: CHECK_3 ack result=0x{r[3]:02x} ({'ok' if ok else 'fail'})")
             return ok
         log.info("V3 handshake timed out: no CHECK_3 ack within 5s")
         return False
+
+    async def _ensure_unlocked(self) -> bool:
+        """Unlocks again if a plain query has cancelled it."""
+        return self.unlocked or (self.aes_key is not None and await self._kick_v3_handshake())
 
     async def _wait_until(self, predicate, total_timeout: float) -> bool:
         """Wait for `predicate()` to become truthy by polling self.event.
@@ -632,7 +648,7 @@ class BLESession:
         is_v3 = self.v3_version is not None
 
         if is_v3:
-            if self.aes_key is not None:
+            if self.aes_key is not None and await self._ensure_unlocked():
                 self.sn_gcm = None
                 pkt = build_gcm_v3(Cmd.GET_SN, b"", self.aes_key)
                 log.debug(f"BLE → GET_SN (V3 GCM, op=0x02): {len(pkt)}B {pkt[:48].hex()}{'…' if len(pkt) > 48 else ''}")
@@ -659,7 +675,7 @@ class BLESession:
         is_v3 = self.v3_version is not None
 
         if is_v3:
-            if self.aes_key is None:
+            if self.aes_key is None or not await self._ensure_unlocked():
                 return None
             self.event.clear()
             self.response = None
@@ -767,6 +783,7 @@ class BLESession:
         self.v3_results.pop(cmd, None)
         self.v3_chunks.pop(cmd, None)
         await self._write(build_v3(cmd))
+        self.unlocked = False
         # Robot may answer slowly when it has to derive/decrypt the key on first call.
         try:
             await asyncio.wait_for(self.v3_event.wait(), timeout)
@@ -793,6 +810,8 @@ class BLESession:
         results: dict = {}
         if self.aes_key is None:
             return {"error": "AES-128 key not set on session"}
+        if not await self._ensure_unlocked():
+            return {"error": "The robot didn't accept the AES key"}
 
         async def send_v3(label: str, op: int, data: bytes, *, chunked: bool = False) -> bool:
             self.event.clear()
@@ -861,7 +880,7 @@ class BLESession:
             log.info(f"V3 AP_READY (op=0x08): result=0x{code:02x} ({'ok' if ok else 'fail'})")
             results["ready"] = ok
             if not ok:
-                action = "AP failed to start" if ap_mode else "Failed to join WiFi"
+                action = "AP failed to start" if ap_mode else V3_JOIN_ERRORS.get(code, "Failed to join WiFi")
                 results["error"] = f"{action} (robot returned code 0x{code:02x})"
         else:
             log.info("V3 AP_READY (op=0x08) timed out within 40s — AP may still come up async")
@@ -914,7 +933,23 @@ class BLESession:
         country_data = bytes([0x01]) + country.encode("utf-8") + b"\x00"
         resp = await self._write_and_wait(build_simple(Cmd.COUNTRY, country_data))
         results["country"] = resp is not None and len(resp) > 3 and resp[3] == 0x01
+        if not all(results.values()):
+            return results
 
+        # The result comes when the robot's script ends, up to 35 s later if it can't join.
+        result_op = 0x07 if ap_mode else 0x08
+        def have_result() -> bool:
+            r = self.response
+            return bool(r and len(r) >= 4 and r[2] == result_op)
+        await self._wait_until(have_result, 45.0)
+        if not have_result():
+            results["note"] = "Settings sent. The robot didn't report whether it worked"
+            return results
+        # Unlike V3, 0 means joined; for the access point 1 means started.
+        results["ready"] = self.response[3] == (0x01 if ap_mode else 0x00)
+        if not results["ready"]:
+            results["error"] = ("AP failed to start" if ap_mode
+                                else "The robot couldn't join the network. Check the name and password")
         return results
 
 
@@ -1418,8 +1453,9 @@ async def set_wifi(req: WifiRequest):
         raise HTTPException(400, "Not connected")
     results = await session.set_wifi(req.ssid, req.password, req.ap_mode, req.country)
     error = results.pop("error", None) if isinstance(results, dict) else None
+    note = results.pop("note", None) if isinstance(results, dict) else None
     success = all(v for v in results.values() if isinstance(v, bool))
-    return {"success": success, "details": results, "error": error}
+    return {"success": success, "details": results, "error": error, "note": note}
 
 
 # ─── Remote Control Routes ───────────────────────────────────────────

@@ -231,7 +231,7 @@ Before the robot will respond to any GCM-wrapped command, the app must complete 
 
 The endianness is non-obvious — the apk reads it via `ByteBuffer.getLong()` (BE) but a few BLE wire references suggest little-endian; the firmware accepts BE only.
 
-After this exchange the AES key is "armed" and `GET_SN` / `GET_AP_MAC` / WiFi ops will be answered. The handshake is done once per BLE connection.
+After this exchange the AES key is "armed" and `GET_SN` / `GET_AP_MAC` / WiFi ops will be answered. The handshake is done once per BLE connection, with one exception: a plaintext `0xF1` or `0xF2` request sent after it cancels it. The robot then ignores every GCM command until the handshake is repeated, so send the plaintext probes first or run the handshake again.
 
 ## WiFi Configuration Flow
 
@@ -252,6 +252,17 @@ APP  → WIFI_PWD   (op 0x05) ──► robot  ◄── ack op 0x05 result 0x01
 APP  → COUNTRY    (op 0x06) ──► robot  ◄── ack op 0x06 result 0x01     (config accepted)
                                        ◄── push op 0x08 result 0x01    (AP up / STA joined)
 ```
+
+The result byte of the `0x08` push in station mode:
+
+| Result | Meaning |
+|---|---|
+| `0x01` | Joined |
+| `0x02` | Other failure |
+| `0x03` | The network refused the robot, usually a wrong password |
+| `0x04` | Network not found |
+
+If the robot is already on the network with that name, it reports success without checking the password.
 
 ## GCM Key Usage
 
