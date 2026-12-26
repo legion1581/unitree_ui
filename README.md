@@ -4,6 +4,8 @@ A browser-based control interface for **Unitree Go2**, **As2**, **G1**, **R1** a
 
 Built with TypeScript, Three.js, and Vite.
 
+[![Version](https://img.shields.io/github/v/release/legion1581/unitree_ui?label=version&color=blue)](https://github.com/legion1581/unitree_ui/releases/latest)
+[![Models](https://img.shields.io/badge/models-Go2%20%7C%20As2%20%7C%20R1%20%7C%20G1%20%7C%20H2-blueviolet)](#supported-robots)
 ![Status](https://img.shields.io/badge/status-stable-brightgreen)
 ![Browser](https://img.shields.io/badge/tested-Chrome-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-yellow.svg)

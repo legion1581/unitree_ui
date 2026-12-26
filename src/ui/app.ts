@@ -24,7 +24,7 @@ import { log } from './logger';
 import { ThemeToggle } from './components/theme-toggle';
 import { AccountStatusIcon } from './components/account-status-icon';
 import { btBackend } from '../api/bt-backend';
-import { cloudApi, isG1Family, isExplorerFamily } from '../api/unitree-cloud';
+import { cloudApi, CONNECT_FAMILIES, isG1Family, isExplorerFamily } from '../api/unitree-cloud';
 import { theme } from './theme';
 import { connectLocal } from '../connection/local-connector';
 import { promptAesKey } from './components/aes-key-prompt';
@@ -355,7 +355,16 @@ export class App {
     const title = document.createElement('h2');
     title.className = 'landing-title';
     title.textContent = 'Unitree UI';
+    const version = document.createElement('span');
+    version.className = 'landing-version';
+    version.textContent = `v${__APP_VERSION__}`;
+    title.appendChild(version);
     wrap.appendChild(title);
+
+    const models = document.createElement('div');
+    models.className = 'landing-models';
+    models.textContent = CONNECT_FAMILIES.join(' · ');
+    wrap.appendChild(models);
 
     const tiles = document.createElement('div');
     tiles.className = 'landing-tiles';

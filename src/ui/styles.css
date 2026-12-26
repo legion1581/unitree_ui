@@ -69,8 +69,26 @@ html[data-theme="light"] .landing-container {
   font-size: 28px;
   font-weight: 600;
   color: #fff;
-  margin-bottom: 32px;
+  margin-bottom: 8px;
   letter-spacing: 0.5px;
+}
+
+.landing-version {
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: 10px;
+  padding: 2px 8px;
+  border: 1px solid rgba(103, 119, 222, 0.5);
+  border-radius: 999px;
+  font-size: 12px;
+  color: #8f9cf0;
+}
+
+.landing-models {
+  margin-bottom: 24px;
+  font-size: 13px;
+  letter-spacing: 0.5px;
+  color: #a0a4ad;
 }
 
 .landing-tiles {
@@ -3307,6 +3325,14 @@ html[data-theme="light"] .app-root.connection-screen::before {
 
 html[data-theme="light"] .landing-title {
   color: #1a1d23;
+}
+
+html[data-theme="light"] .landing-version {
+  color: #4a5bd0;
+}
+
+html[data-theme="light"] .landing-models {
+  color: #5a6170;
 }
 
 html[data-theme="light"] .conn-remote-hint {
