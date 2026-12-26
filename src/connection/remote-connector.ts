@@ -34,6 +34,7 @@ async function fetchAppPublicKey(token: string): Promise<string> {
   let resp: Response;
   try {
     resp = await platform.cloudHttp('system/pubKey', {
+      region: cloudApi.region,
       headers: buildHeaders(token),
       signal: AbortSignal.timeout(10000),
     });
@@ -70,6 +71,7 @@ async function fetchTurnServerInfo(
   let resp: Response;
   try {
     resp = await platform.cloudHttp('webrtc/account', {
+      region: cloudApi.region,
       method: 'POST',
       headers: buildHeaders(token),
       body,
@@ -116,6 +118,7 @@ async function exchangeSdpRemote(
   let resp: Response;
   try {
     resp = await platform.cloudHttp('webrtc/connect', {
+      region: cloudApi.region,
       method: 'POST',
       headers: buildHeaders(token),
       body,
