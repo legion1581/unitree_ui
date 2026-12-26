@@ -12,6 +12,8 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(NativeNetPlugin.class);
+        registerPlugin(NativeBlePlugin.class);
+        registerPlugin(NativeFilesPlugin.class);
         super.onCreate(savedInstanceState);
         // The screen must not time out while driving a robot.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);

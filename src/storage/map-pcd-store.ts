@@ -128,6 +128,8 @@ export function base64ToBytes(b64: string): ArrayBuffer {
 // ── Import / Export ──────────────────────────────────────────────────────────
 
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
+import { platform } from '../platform';
+import { log } from '../ui/logger';
 
 export interface MapMetadata {
   id: string;
@@ -187,13 +189,6 @@ export function zipToBundle(zipBytes: Uint8Array): { meta: Partial<MapMetadata>;
 }
 
 export function downloadBlob(filename: string, bytes: Uint8Array | ArrayBuffer): void {
-  const blob = new Blob([bytes as BlobPart], { type: 'application/zip' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  platform.saveFile(filename, new Blob([bytes as BlobPart]))
+    .catch((e: Error) => log.ui.warn('[maps] saving failed:', e.message));
 }

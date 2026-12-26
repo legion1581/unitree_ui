@@ -38,6 +38,19 @@ export const webPlatform: Platform = {
     return ((await resp.json()) as { robots: DiscoveredRobot[] }).robots;
   },
 
+  async saveFile(name, content) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(content);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    // Revoking at once can cancel a large download.
+    setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+  },
+
+  async prepareRemote() { /* the browser needs nothing */ },
+
   bleHttp(path, init) {
     return fetch(`/ble-api${path}`, init);
   },

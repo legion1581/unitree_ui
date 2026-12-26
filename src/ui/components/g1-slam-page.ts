@@ -24,6 +24,7 @@
  */
 import { SlamScene, type ClickMode } from '../scene/slam-scene';
 import { Joystick } from './joystick';
+import { platform } from '../../platform';
 
 export const G1_SLAM_TOPIC = {
   request: 'rt/api/slam_operate/request',
@@ -830,6 +831,10 @@ export class G1SlamPage {
     const a = document.createElement('a');
     a.className = `g1slam-capture ${kind}`; a.href = url; a.download = `g1-patrol-${label.replace(/\s+/g, '')}-${stamp}.${ext}`;
     a.title = `${kind} at ${label} (${(blob.size / 1024).toFixed(0)} KiB) — click to save`;
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      platform.saveFile(a.download, blob).catch((err: Error) => this.log(`Saving failed: ${err.message}`, 'error'));
+    });
     if (kind === 'photo') { const img = document.createElement('img'); img.src = url; a.appendChild(img); }
     else a.textContent = `▶ ${label}`;
     (this.element.querySelector('.g1slam-captures') as HTMLElement).prepend(a);
@@ -1054,10 +1059,12 @@ html[data-theme="light"] .g1slam-name { background: #fff; color: #1f2430; border
 html[data-theme="light"] .g1slam-map-name { color: #1f2430; }
 html[data-theme="light"] .g1slam-log { color: #3a4150; }
 html[data-theme="light"] .g1slam-pose { background: rgba(255,255,255,.75); color: #3a4150; }
-@media (max-width: 760px) {
+@media (max-width: 900px) { .g1slam-side { width: 270px; } }
+@media (max-height: 480px) { .g1slam-joy { bottom: 10px; } .g1slam-joy-l { left: 10px; } .g1slam-joy-r { right: 10px; } }
+@media (max-width: 860px) and (orientation: portrait) {
   .g1slam-body { flex-direction: column; }
-  .g1slam-view { min-height: 55vh; }
-  .g1slam-side { width: auto; border-left: none; border-top: 1px solid #1a1d23; }
+  .g1slam-view { flex: 0 0 52dvh; }
+  .g1slam-side { width: auto; flex: 1; min-height: 0; border-left: none; border-top: 1px solid #1a1d23; }
 }`;
   document.head.appendChild(s);
 }

@@ -14,7 +14,7 @@ export interface AesKeyPromptOptions {
 export function promptAesKey(sn: string, opts: AesKeyPromptOptions = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const overlay = document.createElement('div');
-    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:10000;display:flex;align-items:center;justify-content:center;';
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:10000;display:flex;align-items:safe center;justify-content:center;overflow-y:auto;';
 
     const panel = document.createElement('div');
     panel.style.cssText = 'background:#181b21;border:1px solid #2a2d35;border-radius:10px;padding:18px 20px;width:min(90vw,440px);font-family:inherit;color:#fff;';

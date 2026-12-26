@@ -32,9 +32,17 @@ public class NativeNetPlugin extends Plugin {
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final Map<String, HttpURLConnection> active = new ConcurrentHashMap<>();
 
+    private RobotNetwork robotNetwork;
+
+    @Override
+    public void load() {
+        robotNetwork = new RobotNetwork(getContext());
+    }
+
     @Override
     protected void handleOnDestroy() {
         executor.shutdownNow();
+        robotNetwork.close();
     }
 
     /** HTTP request; request and response bodies are base64. */
@@ -44,7 +52,8 @@ public class NativeNetPlugin extends Plugin {
             String id = call.getString("id", "");
             HttpURLConnection conn = null;
             try {
-                conn = (HttpURLConnection) new URL(call.getString("url")).openConnection();
+                URL url = new URL(call.getString("url"));
+                conn = call.getBoolean("robot", false) ? robotNetwork.openRobot(url) : robotNetwork.openInternet(url);
                 active.put(id, conn);
                 call.resolve(exchange(conn, call));
             } catch (Exception e) {
@@ -54,6 +63,13 @@ public class NativeNetPlugin extends Plugin {
                 if (conn != null) conn.disconnect();
             }
         });
+    }
+
+    /** Undoes the switch to a robot's own Wi-Fi made by a robot request. */
+    @PluginMethod
+    public void useInternet(PluginCall call) {
+        robotNetwork.release();
+        call.resolve();
     }
 
     /** Drops a request the page has given up on. */

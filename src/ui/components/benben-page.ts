@@ -24,6 +24,8 @@
 // blocked, low → warning) and one usage report per answered prompt.
 // Minor Mode (parent password, 5 minutes a day) is kept in this browser.
 
+import { platform } from '../../platform';
+
 export interface BenbenCallbacks {
   /** rt/api/gpt/request 1001 with the prompt; resolves with the ack code (-1 = none within timeoutMs). */
   sendPrompt: (text: string, timeoutMs: number) => Promise<{ code: number }>;
@@ -820,13 +822,16 @@ export class BenbenPage {
     const img = document.createElement('img');
     img.className = 'bb-photo';
     img.src = src;
-    const a = document.createElement('a');
-    a.href = src;
-    a.download = `benben-${Date.now()}.jpg`;
-    a.textContent = 'Save photo';
-    a.className = 'bb-save';
-    a.addEventListener('click', (e) => e.stopPropagation());
-    ov.append(img, a);
+    const save = document.createElement('button');
+    save.textContent = 'Save photo';
+    save.className = 'bb-save';
+    save.addEventListener('click', (e) => {
+      e.stopPropagation();
+      fetch(src).then((r) => r.blob())
+        .then((photo) => platform.saveFile(`benben-${Date.now()}.jpg`, photo))
+        .catch(() => { save.textContent = 'Saving failed'; });
+    });
+    ov.append(img, save);
     this.overlayEl!.addEventListener('click', () => this.closeOverlay());
   }
 }
@@ -892,8 +897,18 @@ function injectStyles(): void {
 .bb-pwd { background: #0f1114; border: 1px solid #3a3d45; color: #fff; border-radius: 8px; padding: 10px; font-size: 20px; letter-spacing: 8px; text-align: center; }
 .bb-info-img { width: 100%; height: auto; }
 .bb-photo { max-width: 100%; max-height: 70vh; border-radius: 10px; }
-.bb-save { color: #a5b0f5; font-size: 13px; }
-@media (max-width: 760px) {
+.bb-save { padding: 8px 14px; background: none; border: none; color: #a5b0f5; font-size: 13px; cursor: pointer; }
+@media (max-height: 480px) {
+  .bb-body { padding: 8px 16px 4px; }
+  .bb-side { width: 210px; gap: 6px; padding: 4px; overflow-y: auto; }
+  .bb-robot { width: 52px; height: 52px; flex-shrink: 0; }
+  .bb-mic { width: 84px; height: 84px; flex-shrink: 0; }
+  .bb-stop { flex-shrink: 0; }
+  .bb-input { padding: 4px 16px 8px; }
+}
+@media (max-width: 760px) and (orientation: portrait) {
+  .bb-pill { white-space: nowrap; }
+  .bb-chat-foot { flex-wrap: wrap; }
   .bb-body { flex-direction: column-reverse; }
   .bb-side { width: auto; flex-direction: row; flex-wrap: wrap; justify-content: center; }
   .bb-robot { width: 56px; height: 56px; }

@@ -1,0 +1,170 @@
+/* Layout per screen size. Loaded after styles.css.
+   short     = phone in landscape (height <= 480px)
+   narrow    = phone in portrait (width <= 600px)
+   huge      = 4K TV or monitor without display scaling */
+
+body, #app, .app-root.control-screen { height: 100dvh; }
+
+/* Reachable by TV remote / keyboard (see focus-nav.ts) */
+:is(button, a, [tabindex]):focus-visible,
+:is(input, select, textarea):focus-visible,
+label:has(input[type=checkbox]:focus-visible) {
+  outline: 2px solid #4fc3f7;
+  outline-offset: 2px;
+}
+
+/* ── Cards that sit in the middle of the screen ── */
+.landing-container,
+.connection-modal,
+.hub-container {
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #2a2d35 transparent;
+}
+.hub-container { padding: 4px; }
+/* The login page scrolls by itself. */
+.acct-loggedout-content .connection-modal { max-height: none; }
+
+@media (max-height: 560px) {
+  .connection-modal { padding: 14px 22px; }
+  .connection-panel .conn-title,
+  .connection-panel h2 { margin-bottom: 8px; }
+  .connection-modal .cloud-prefs-row { margin: 4px 0 8px !important; }
+  .form-group { margin-bottom: 8px; }
+  .btn-connect { margin-top: 2px; }
+}
+
+@media (max-height: 480px) {
+  .landing-container { padding: 16px 24px; }
+  .landing-models { margin-bottom: 14px; }
+  .landing-title { font-size: 22px; margin-bottom: 4px; }
+  .hub-title { font-size: 17px; margin-bottom: 2px; }
+  .hub-info { font-size: 12px; margin-bottom: 10px; }
+  .hub-buttons { gap: 8px; margin-bottom: 10px; }
+  .hub-btn { width: 116px; height: 84px; gap: 6px; border-radius: 12px; }
+  .hub-btn svg { width: 26px; height: 26px; }
+  .hub-btn span { font-size: 12px; }
+  .hub-btn-disconnect { padding: 8px; }
+  .page-header { padding: 6px 16px; }
+}
+
+/* Connect screen in landscape: options on the left, robot on the right. */
+@media (max-height: 480px) and (min-width: 601px) {
+  .connection-modal { width: 620px; }
+  .hub-container { width: 760px; }
+  .landing-container .hub-btn { width: 128px; }
+
+  .conn-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: auto auto auto 1fr auto;
+    column-gap: 20px;
+  }
+  .conn-grid > .conn-back-row { grid-area: 1 / 1; z-index: 1; justify-self: start; margin: 0; }
+  .conn-grid > .conn-title { grid-area: 1 / 1 / 2 / 3; }
+  .conn-grid > .cloud-prefs-row { grid-column: 1 / 3; }
+  .conn-grid > .conn-mode-group { grid-area: 3 / 1; }
+  .conn-grid > #ip-group,
+  .conn-grid > #robot-picker-group { grid-area: 3 / 2 / 5 / 3; }
+  .conn-grid > .btn-connect { grid-area: 4 / 1; align-self: start; margin-top: 8px; }
+  .conn-grid > .status { grid-area: 5 / 1 / 6 / 3; }
+}
+
+@media (max-width: 600px) {
+  .landing-container { padding: 24px 14px; }
+  .connection-modal { padding: 20px 18px; }
+  .hub-buttons, .landing-tiles { gap: 10px; }
+  .hub-btn { width: 128px; height: 96px; }
+  /* Clear the round icons in the top-right corner. */
+  .app-root.landing-screen, .app-root.hub-screen { padding-top: 52px; }
+  .landing-container, .hub-container { max-height: calc(100dvh - 64px); }
+  .page-header { padding: 10px 14px; }
+}
+@media (max-width: 760px) and (max-height: 480px) {
+  .app-root.hub-screen { padding-top: 48px; }
+  .hub-container { max-height: calc(100dvh - 52px); }
+}
+.page-header-badge { white-space: nowrap; }
+
+/* ── Control screen ── */
+.joystick-box { flex-shrink: 0; }
+.wrapper-2 { min-width: 0; }
+.action-bar-container { min-width: 0; }
+.action-island-scroll { min-width: 0; }
+.action-popup {
+  width: min(480px, calc(100vw - 24px));
+  /* Between the nav bar and the action bar. */
+  max-height: min(360px, calc(100dvh - 145px));
+}
+.net-type-label { white-space: nowrap; }
+.pip-camera { width: min(385px, 42vw); height: auto; aspect-ratio: 385 / 260; }
+.pip-camera.pip-expanded { width: min(400px, 44vw); height: auto; }
+
+@media (max-height: 480px) {
+  .nav-bar { height: 52px; }
+  .joystick-box { width: 128px; height: 128px; }
+  .joystick-knob { width: 56px; height: 56px; }
+  .operation-wrapper { padding: 0 16px 10px; }
+  .wrapper-2 { margin: 0 12px; }
+  .pip-camera { width: min(385px, 30vw); }
+  .pip-camera.pip-expanded { width: min(400px, 34vw); }
+}
+
+@media (max-width: 600px) {
+  /* Action bar on its own row above the sticks. */
+  .operation-wrapper { flex-wrap: wrap; justify-content: space-between; row-gap: 14px; padding: 0 14px 14px; }
+  .wrapper-2 { order: -1; flex: 1 0 100%; margin: 0; }
+  .action-bar-container { max-width: 100%; }
+  .nav-bar { padding: 0 12px; }
+  .nav-bar-left, .nav-bar-right { gap: 7px; }
+  .nav-bar-right { min-width: 0; }
+  .nav-circle-icon { margin-left: 0; }
+  .nav-divider { display: none; }
+  .motor-temp-label, .net-type-label { font-size: 14px; }
+  .wifi-icon { width: 28px; height: 28px; }
+  .action-popup-grid { grid-template-columns: repeat(4, 1fr); }
+  .pip-camera { width: 46vw; }
+  .pip-camera.pip-expanded { width: 60vw; }
+}
+
+/* TV at 960x540: one row of tiles less, so Disconnect fits. */
+@media (min-width: 900px) and (max-height: 600px) {
+  .hub-container { width: 760px; }
+}
+
+/* ── UniStore ── */
+.unistore-empty { box-sizing: border-box; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .unistore-tool-btn { padding: 8px; }
+  .unistore-tool-btn span { display: none; }
+}
+
+/* ── Go2 mapping page ── */
+.mapping-viewport { min-width: 0; overflow: hidden; }
+@media (max-width: 1100px) {
+  .mapping-sidebar { width: 270px; }
+}
+@media (max-width: 1100px) and (max-height: 480px) {
+  .mapping-sidebar { width: 32vw; min-width: 200px; max-width: 270px; padding: 8px; }
+  .mapping-stepper { padding: 4px 12px; font-size: 12px; }
+  .mapping-stepper-arrow { font-size: 18px; }
+}
+@media (max-width: 860px) and (orientation: portrait) {
+  .mapping-body { flex-direction: column; overflow-y: auto; }
+  .mapping-viewport { order: -1; flex: 0 0 48dvh; }
+  .mapping-sidebar { width: 100%; max-width: none; overflow: visible; border: none; }
+  .mapping-sidebar-left { order: 1; }
+  .mapping-stepper { flex-wrap: wrap; gap: 4px 10px; font-size: 12px; }
+  .mapping-stepper-arrow { font-size: 16px; }
+  .mapping-header-cluster { gap: 8px; }
+  .mapping-header-cluster .nav-divider { display: none; }
+}
+.mapping-modal { max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); overflow-y: auto; }
+
+/* ── 4K without display scaling ── */
+@media (min-width: 2400px) and (min-height: 1300px) {
+  .landing-container, .connection-modal, .hub-container { zoom: 1.8; max-height: calc((100dvh - 32px) / 1.8); }
+  .page-header, .page-content { zoom: 1.5; }
+}

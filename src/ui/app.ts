@@ -209,6 +209,9 @@ export class App {
   // exclusive; null = on-screen joysticks).
   private activeSourceId: string | null = null;
   private relayUnsub: (() => void) | null = null;
+  private relayState: { lx: number; ly: number; rx: number; ry: number; keys: number; at: number } | null = null;
+  /** The remote sends 20 packets a second. */
+  private static readonly RELAY_STALE_MS = 400;
   private leftJoystickWrap: HTMLElement | null = null;
   private rightJoystickWrap: HTMLElement | null = null;
   private btPage: BtPage | null = null;
@@ -1386,11 +1389,20 @@ export class App {
 
   // ── Joystick Publishing Loop ──
 
+  /** State of the active gamepad or BT remote; null when the on-screen sticks are in use. */
+  private externalInput(): { lx: number; ly: number; rx: number; ry: number; keys: number } | null {
+    if (this.activeSourceId?.startsWith('gamepad:')) return this.gamepadManager?.currentState ?? null;
+    if (!this.activeSourceId?.startsWith('bt:')) return null;
+    // A remote that went silent (out of range, switched off) counts as released.
+    const fresh = this.relayState && Date.now() - this.relayState.at < App.RELAY_STALE_MS;
+    return fresh ? this.relayState : { lx: 0, ly: 0, rx: 0, ry: 0, keys: 0 };
+  }
+
   private startJoystickLoop(): void {
     this.joystickTimer = setInterval(() => {
-      // Gamepad active → publish its state on the same 20 Hz cadence.
-      if (this.activeSourceId?.startsWith('gamepad:') && this.gamepadManager?.currentState) {
-        const { lx, ly, rx, ry, keys } = this.gamepadManager.currentState;
+      const external = this.externalInput();
+      if (external) {
+        const { lx, ly, rx, ry, keys } = external;
         const inUse = lx !== 0 || ly !== 0 || rx !== 0 || ry !== 0 || keys !== 0;
         if (inUse) {
           this.joystickReleaseTicks = App.JOYSTICK_RELEASE_TICKS;
@@ -1403,8 +1415,6 @@ export class App {
         this.dataHandler?.publish(RTC_TOPIC.WIRELESS_CONTROLLER, { lx, ly, rx, ry, keys });
         return;
       }
-      // BT relay subscribes to remote_state and publishes itself, so skip.
-      if (this.activeSourceId?.startsWith('bt:')) return;
       // Default: on-screen joysticks.
       const { lx, ly, rx, ry } = this.joystickState;
       const inUse = lx !== 0 || ly !== 0 || rx !== 0 || ry !== 0;
@@ -1471,6 +1481,7 @@ export class App {
     if (this.activeSourceId?.startsWith('bt:')) {
       this.relayUnsub?.();
       this.relayUnsub = null;
+      this.relayState = null;
     }
     // (Gamepad has no per-activation subscription — just stops being read.)
 
@@ -1487,20 +1498,11 @@ export class App {
       if (this.rightJoystickWrap) this.rightJoystickWrap.style.visibility = 'hidden';
 
       if (id.startsWith('bt:')) {
-        // Subscribe to BT backend remote_state → publish on every packet (~20 Hz).
+        // startJoystickLoop publishes the latest packet.
         const order = ['R1','L1','Start','Select','R2','L2','F1','F2','A','B','X','Y','Up','Right','Down','Left'];
-        this.relayUnsub = btBackend().subscribe('remote_state', (s: { lx: number; ly: number; rx: number; ry: number; buttons: Record<string, boolean> }) => {
-          if (!this.dataHandler) return;
-          let keys = 0;
-          for (let i = 0; i < order.length; i++) {
-            if (s.buttons[order[i]]) keys |= (1 << i);
-          }
-          const inUse = s.lx !== 0 || s.ly !== 0 || s.rx !== 0 || s.ry !== 0 || keys !== 0;
-          if (!inUse) return;
-          if (this.isEmergencyStopped()) { this.notifyEstopBlocked(); return; }
-          this.dataHandler.publish(RTC_TOPIC.WIRELESS_CONTROLLER, {
-            lx: s.lx, ly: s.ly, rx: s.rx, ry: s.ry, keys,
-          });
+        this.relayUnsub = btBackend().subscribe('remote_state', ({ lx, ly, rx, ry, buttons }: { lx: number; ly: number; rx: number; ry: number; buttons: Record<string, boolean> }) => {
+          const keys = order.reduce((bits, name, i) => (buttons[name] ? bits | (1 << i) : bits), 0);
+          this.relayState = { lx, ly, rx, ry, keys, at: Date.now() };
         });
       }
       // Gamepad path: startJoystickLoop reads gamepadManager.currentState directly.

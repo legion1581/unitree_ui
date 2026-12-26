@@ -33,6 +33,10 @@ android {
         }
     }
     buildTypes {
+        debug {
+            // Installs next to the released app instead of replacing it.
+            applicationIdSuffix '.debug'
+        }
         release {
             if (releaseKeystore) signingConfig signingConfigs.release
             minifyEnabled false

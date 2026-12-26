@@ -58,7 +58,7 @@ export class Joystick {
     const rect = this.box.getBoundingClientRect();
     this.centerX = rect.left + rect.width / 2;
     this.centerY = rect.top + rect.height / 2;
-    this.maxDist = rect.width / 2 - 32; // knob is 64px, half = 32
+    this.maxDist = (rect.width - this.knob.offsetWidth) / 2;
   }
 
   private onTouchStart(e: TouchEvent): void {

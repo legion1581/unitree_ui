@@ -8,39 +8,45 @@
  */
 
 import { registerPlugin } from '@capacitor/core';
+import { fromBase64, toBase64 } from './base64';
+import { handle, openEvents } from './ble/backend';
 import { CLOUD_USER_AGENT, cloudHostname } from './cloud-host';
 import { QUERY_PORT, REPLY_PORT, discoveryGroups, discoveryQuery, parseDiscoveryReply } from './discovery';
 import type { DiscoveredRobot, Platform } from './types';
 
 interface NativeNetPlugin {
-  /** Bodies are base64 both ways. */
-  request(opts: { id: string; url: string; method: string; headers: Record<string, string>; body?: string }):
+  /** Bodies are base64 both ways. `robot`: go over the network the robot is on. */
+  request(opts: { id: string; url: string; robot: boolean; method: string; headers: Record<string, string>; body?: string }):
     Promise<{ status: number; headers: Record<string, string>; body: string }>;
   cancel(opts: { id: string }): Promise<void>;
+  useInternet(): Promise<void>;
   /** Sends `query` to every group and returns the raw replies heard. */
   multicast(opts: { groups: string[]; queryPort: number; replyPort: number; query: string; timeoutMs: number }):
     Promise<{ replies: string[] }>;
 }
 
+interface NativeFilesPlugin {
+  open(opts: { name: string; mime: string }): Promise<{ id: string }>;
+  write(opts: { id: string; data: string }): Promise<void>;
+  /** Shows the user where the file went. */
+  close(opts: { id: string }): Promise<void>;
+}
+
 const net = registerPlugin<NativeNetPlugin>('NativeNet');
+const files = registerPlugin<NativeFilesPlugin>('NativeFiles');
 
-function toBase64(bytes: Uint8Array): string {
-  let s = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
-}
-
-function fromBase64(b64: string): Uint8Array<ArrayBuffer> {
-  const s = atob(b64);
-  const out = new Uint8Array(s.length);
-  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
-  return out;
-}
+/** Decides the folder; Android appends an extension when type and name disagree. */
+const MIME: Record<string, string> = {
+  jpg: 'image/jpeg', png: 'image/png', webm: 'video/webm', mp4: 'video/mp4', zip: 'application/zip',
+};
+const SAVE_CHUNK = 768 * 1024;
 
 let nextId = 0;
 
 /** fetch() semantics over the plugin: same body encoding, abort and Response. */
-async function nativeFetch(url: string, init: Omit<RequestInit, 'headers'> & { headers?: Record<string, string> }): Promise<Response> {
+async function nativeFetch(
+  url: string, robot: boolean, init: Omit<RequestInit, 'headers'> & { headers?: Record<string, string> },
+): Promise<Response> {
   const { signal, body } = init;
   signal?.throwIfAborted();
 
@@ -56,7 +62,7 @@ async function nativeFetch(url: string, init: Omit<RequestInit, 'headers'> & { h
 
   const id = String(++nextId);
   const request = net.request({
-    id, url, method: init.method ?? 'GET', headers: Object.fromEntries(headers), body: encoded,
+    id, url, robot, method: init.method ?? 'GET', headers: Object.fromEntries(headers), body: encoded,
   }).then((r) => {
     const empty = r.status === 204 || r.status === 205 || r.status === 304;
     return new Response(empty ? null : fromBase64(r.body), { status: r.status, headers: r.headers });
@@ -71,14 +77,14 @@ async function nativeFetch(url: string, init: Omit<RequestInit, 'headers'> & { h
 }
 
 export const nativePlatform: Platform = {
-  hasBle: false,
+  hasBle: true,
 
   robotHttp(host, path, init = {}) {
-    return nativeFetch(`http://${host}${path}`, init);
+    return nativeFetch(`http://${host}${path}`, true, init);
   },
 
   cloudHttp(path, { region, service, headers, ...init } = {}) {
-    return nativeFetch(`https://${cloudHostname(region, service)}/${path}`, {
+    return nativeFetch(`https://${cloudHostname(region, service)}/${path}`, false, {
       ...init,
       // Identity: some endpoints return compressed bytes without saying so.
       headers: { ...headers, 'User-Agent': CLOUD_USER_AGENT, 'Accept-Encoding': 'identity' },
@@ -98,11 +104,20 @@ export const nativePlatform: Platform = {
     return [...found.values()];
   },
 
-  // The BLE protocol still lives in server/ble_server.py; `hasBle` hides its UI.
-  bleHttp() {
-    return Promise.reject(new Error('Bluetooth is not available in the Android app yet'));
+  async saveFile(name, content) {
+    const mime = MIME[name.split('.').pop() ?? ''] ?? 'application/octet-stream';
+    const { id } = await files.open({ name, mime });
+    for (let at = 0; at < content.size; at += SAVE_CHUNK) {
+      const chunk = new Uint8Array(await content.slice(at, at + SAVE_CHUNK).arrayBuffer());
+      await files.write({ id, data: toBase64(chunk) });
+    }
+    await files.close({ id });
   },
-  openBleEvents() {
-    return { send: () => { /* never opens */ } };
+
+  prepareRemote() {
+    return net.useInternet();
   },
+
+  bleHttp: handle,
+  openBleEvents: openEvents,
 };
