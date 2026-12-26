@@ -2,8 +2,7 @@ import type { ConnectionCallbacks, SdpPayload, TurnServerInfo } from '../types';
 import { aesEncrypt, aesDecrypt, generateAesKey } from '../crypto/aes';
 import { loadPublicKey, rsaEncrypt } from '../crypto/rsa';
 import { cloudApi } from '../api/unitree-cloud';
-// Proxy through Vite dev server to avoid CORS issues with Unitree cloud API
-const REMOTE_API_BASE = '/unitree-api';
+import { platform } from '../platform';
 import { WebRTCConnection } from './webrtc';
 import forge from 'node-forge';
 
@@ -28,15 +27,14 @@ function buildHeaders(token: string): Record<string, string> {
     'Channel': 'UMENG_CHANNEL',
     'Token': token,
     'AppName': 'Go2',
-    // Same cloud the account is logged in to; without it the proxy uses global.
-    'X-Unitree-Region': cloudApi.region,
   };
 }
 
 async function fetchAppPublicKey(token: string): Promise<string> {
   let resp: Response;
   try {
-    resp = await fetch(`${REMOTE_API_BASE}/system/pubKey`, {
+    resp = await platform.cloudHttp('system/pubKey', {
+      region: cloudApi.region,
       headers: buildHeaders(token),
       signal: AbortSignal.timeout(10000),
     });
@@ -72,7 +70,8 @@ async function fetchTurnServerInfo(
   const body = new URLSearchParams({ sn, sk: encryptedKey });
   let resp: Response;
   try {
-    resp = await fetch(`${REMOTE_API_BASE}/webrtc/account`, {
+    resp = await platform.cloudHttp('webrtc/account', {
+      region: cloudApi.region,
       method: 'POST',
       headers: buildHeaders(token),
       body,
@@ -118,7 +117,8 @@ async function exchangeSdpRemote(
 
   let resp: Response;
   try {
-    resp = await fetch(`${REMOTE_API_BASE}/webrtc/connect`, {
+    resp = await platform.cloudHttp('webrtc/connect', {
+      region: cloudApi.region,
       method: 'POST',
       headers: buildHeaders(token),
       body,

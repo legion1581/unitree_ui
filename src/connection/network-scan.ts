@@ -1,19 +1,16 @@
 /**
  * Network scanner for auto-detecting Unitree robots.
  *
- * Uses the /scan endpoint served by the Vite dev server plugin (proxy-plugin.ts)
- * which performs UDP multicast on the family-specific groups:
+ * The platform layer performs the UDP multicast on the family-specific groups:
  *   * Go2: 231.1.1.1
  *   * G1:  231.1.1.2 + 239.255.1.1
  * Both families use the same query port (10131) and reply port (10134).
  */
 
 import type { RobotFamily } from '../api/unitree-cloud';
+import { platform, type DiscoveredRobot } from '../platform';
 
-export interface ScanResult {
-  sn: string;
-  ip: string;
-}
+export type ScanResult = DiscoveredRobot;
 
 /** Scan for robots of the given family via the built-in UDP multicast scanner.
  *  Pass `sn` to target a single robot by serial number — required for G1
@@ -30,21 +27,11 @@ export async function scanForRobots(
     : `Starting UDP multicast scan for ${family}...`);
 
   try {
-    const params = new URLSearchParams({ family, timeout: '3000' });
-    if (sn) params.set('sn', sn);
-    const resp = await fetch(`/scan?${params.toString()}`, {
-      signal: AbortSignal.timeout(5000),
-    });
+    const robots = await platform.scanRobots(family, 3000, sn);
 
-    if (!resp.ok) {
-      throw new Error(`Scanner returned ${resp.status}`);
-    }
-
-    const data = await resp.json() as { robots: ScanResult[] };
-
-    if (data.robots.length > 0) {
-      onProgress?.(`Found ${data.robots.length} robot(s)`);
-      return data.robots;
+    if (robots.length > 0) {
+      onProgress?.(`Found ${robots.length} robot(s)`);
+      return robots;
     }
 
     onProgress?.('No robots found on network');
