@@ -53,6 +53,15 @@ export interface Platform {
   /** Multicast discovery on the family's groups. Listens for `timeoutMs`. */
   scanRobots(family: RobotFamily, timeoutMs: number, sn?: string): Promise<DiscoveredRobot[]>;
 
+  /**
+   * Saves a file for the user: the browser's downloads, or the phone's
+   * gallery / Downloads folder.
+   */
+  saveFile(name: string, content: Blob): Promise<void>;
+
+  /** Called before connecting to a robot through the cloud. */
+  prepareRemote(): Promise<void>;
+
   /** False hides everything that needs `bleHttp` / `openBleEvents`. */
   readonly hasBle: boolean;
 

@@ -38,8 +38,8 @@ if the tag doesn't match `package.json`. It needs these repository secrets:
 The local copy lives in `android/signing/` (`release.keystore`, `password.txt`, alias `unitree-ui`). Git ignores that
 folder, and `git clean -fdx` deletes it.
 
-Keep a backup of the keystore: Android only installs an update signed with the same key. Local debug builds are signed
-with another key, so uninstall one before installing the other.
+Keep a backup of the keystore: Android only installs an update signed with the same key. Debug builds have their own
+app ID (`com.robolegion.unitreeui.debug`), so they install next to the released app.
 
 ## How it works
 
@@ -47,15 +47,22 @@ Everything a web page can't do goes through `src/platform`:
 
 | | Browser (`web.ts`) | Android (`native.ts`) |
 |---|---|---|
-| Robot HTTP, cloud API | dev-server proxy | `NativeNetPlugin.request` |
+| Robot HTTP, cloud API | dev-server proxy | `NativeNetPlugin.request`, routed by `RobotNetwork` |
 | Robot discovery | dev-server scanner | `NativeNetPlugin.multicast` |
-| Bluetooth | `server/ble_server.py` | not yet, hidden (`hasBle: false`) |
+| Bluetooth | `server/ble_server.py` | `src/platform/ble/` over `NativeBlePlugin` |
+| Saving files | browser download | `NativeFilesPlugin` (MediaStore) |
 
 The discovery protocol and cloud hosts are in `discovery.ts` and `cloud-host.ts`, shared by both.
 
-## Known gaps
+`src/platform/ble/` answers the same routes and events as `ble_server.py`, so the Bluetooth page is the same code on
+both. A change to the BLE protocol has to go into both.
 
-- **Bluetooth** (Wi-Fi setup, BLE remote) isn't ported.
-- **Saving files** (photos, videos, PCD maps) does nothing: a WebView ignores download links.
-- **AP mode with mobile data on:** Android may send robot traffic over the mobile network because the robot's Wi-Fi has
-  no internet. Turn mobile data off.
+Photos, videos and other files are saved to a `Unitree UI` folder in Pictures, Movies and Download.
+
+**AP mode.** The robot's own Wi-Fi has no internet, so Android keeps mobile data as the default network.
+`RobotNetwork` finds the Wi-Fi whose subnet contains the robot and binds the app to it, and sends cloud requests over
+the default network. Mobile data can stay on.
+
+**Screen sizes.** `src/ui/responsive.css` adapts the pages from small phones to TVs, in portrait and landscape.
+`src/ui/focus-nav.ts` moves the focus with arrow keys or a TV remote. Driving on a TV needs a gamepad or the Unitree BLE
+remote.

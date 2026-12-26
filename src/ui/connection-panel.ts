@@ -39,7 +39,7 @@ export class ConnectionPanel {
     onFamilyChange?: () => void,
   ) {
     this.container = document.createElement('div');
-    this.container.className = 'connection-panel';
+    this.container.className = 'connection-panel conn-grid';
     this.onConnect = onConnect;
     this.onBack = onBack;
     this.onAccountManager = onAccountManager;
@@ -72,7 +72,7 @@ export class ConnectionPanel {
       </div>
       <h2 class="conn-title">Connect to <span id="conn-family-label"></span></h2>
       <div id="conn-prefs-slot"></div>
-      <div class="form-group">
+      <div class="form-group conn-mode-group">
         <label for="mode-select">Connection Mode</label>
         <select id="mode-select"></select>
         <div id="remote-hint" class="conn-remote-hint" style="display:none;"></div>

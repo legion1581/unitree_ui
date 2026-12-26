@@ -140,9 +140,9 @@ export class BtPage {
   private async fetchJSON<T>(path: string, opts?: RequestInit, timeoutMs: number = 15000): Promise<T> {
     const resp = await platform.bleHttp(path, { ...opts, signal: AbortSignal.timeout(timeoutMs) });
     if (!resp.ok) {
-      const body = await resp.text();
-      try { throw new Error(JSON.parse(body).detail || body); }
-      catch { throw new Error(body); }
+      let message = await resp.text();
+      try { message = JSON.parse(message).detail || message; } catch { /* plain text */ }
+      throw new Error(message);
     }
     return resp.json();
   }
@@ -246,7 +246,8 @@ export class BtPage {
       scanBtn.style.opacity = '0.6';
       this.resultsDiv!.innerHTML = '<div style="color:#888;font-size:12px;padding:6px 2px;">Scanning...</div>';
       try {
-        const data = await this.fetchJSON<ScanResult>('/scan?timeout=8');
+        // Leaves time to answer the phone's Bluetooth permission prompt.
+        const data = await this.fetchJSON<ScanResult>('/scan?timeout=8', undefined, 60000);
         this.renderScanResults(data);
       } catch (e) {
         this.resultsDiv!.innerHTML = `<div style="color:#ef5350;font-size:12px;">Scan failed: ${this.esc(e instanceof Error ? e.message : String(e))}</div>`;

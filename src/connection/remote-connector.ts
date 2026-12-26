@@ -33,6 +33,7 @@ function buildHeaders(token: string): Record<string, string> {
 async function fetchAppPublicKey(token: string): Promise<string> {
   let resp: Response;
   try {
+    await platform.prepareRemote();
     resp = await platform.cloudHttp('system/pubKey', {
       region: cloudApi.region,
       headers: buildHeaders(token),

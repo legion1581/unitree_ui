@@ -7,6 +7,7 @@ import { log, pipeWorkerLogs } from '../logger';
 import type { BluetoothStatus } from './bt-status-icon';
 import { PipCamera } from './pip-camera';
 import { makeCopyButton } from './copy-button';
+import { platform } from '../../platform';
 
 const BT_SVG = (color: string): string =>
   `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7l10 10-5 5V2l5 5L7 17"/></svg>`;
@@ -2159,13 +2160,9 @@ export class MappingPage {
     if (buffer) {
       // Offer download as .pcd file
       const blob = new Blob([buffer], { type: 'application/octet-stream' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `go2_map_${Date.now()}.pcd`;
-      a.click();
-      URL.revokeObjectURL(url);
-      this.addLog(`Map downloaded: ${a.download} (${(buffer.byteLength / 1024).toFixed(1)} KB)`);
+      const name = `go2_map_${Date.now()}.pcd`;
+      platform.saveFile(name, blob).catch((e: Error) => this.addLog(`Saving the map failed: ${e.message}`));
+      this.addLog(`Map downloaded: ${name} (${(buffer.byteLength / 1024).toFixed(1)} KB)`);
 
       // Also try to load it as point cloud for visualization
       try {
