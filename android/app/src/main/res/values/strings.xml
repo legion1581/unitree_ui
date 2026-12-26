@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Unitree UI</string>
+    <string name="title_activity_main">Unitree UI</string>
+    <string name="package_name">com.robolegion.unitreeui</string>
+    <string name="custom_url_scheme">com.robolegion.unitreeui</string>
+</resources>

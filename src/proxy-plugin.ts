@@ -3,6 +3,8 @@ import http from 'node:http';
 import https from 'node:https';
 import dgram from 'node:dgram';
 import os from 'node:os';
+import { CLOUD_USER_AGENT, cloudHostname } from './platform/cloud-host';
+import { QUERY_PORT, REPLY_PORT, discoveryGroups, discoveryQuery, parseDiscoveryReply } from './platform/discovery';
 
 /** Non-internal IPv4 addresses of this machine, one per interface. */
 function physicalIpv4Addresses(): string[] {
@@ -16,65 +18,13 @@ function physicalIpv4Addresses(): string[] {
 }
 
 // ── UDP Multicast Scanner (embedded) ──
-//
-// Wire protocol — same on Go2 and G1, only the multicast group(s) differ:
-//   * Send query to QUERY_PORT (10131): {"name":"unitree_dapengche"[,"sn":"..."]}
-//   * Receive response on RECV_PORT (10134): {sn, ip, ...}
-//
-// Multicast groups per family:
-//   * Go2: 231.1.1.1                       (server/scanner.mjs original)
-//   * G1:  231.1.1.2 + 239.255.1.1         (multicast_responder.py on the
-//                                          robot at /unitree/.../webrtc_dds_bridge/)
-//
-// G1 firmware ≥ 1.5.1 added an SN filter to multicast_responder.py: the
-// robot drops queries whose `sn` field doesn't match its own. To reach
-// those robots, callers must pass `sn` here so it gets embedded in the
-// outgoing payload. Queries without `sn` still work on Go2 and G1<1.5.1.
+// Protocol (ports, groups, reply filtering): see platform/discovery.ts
 
-const QUERY_PORT = 10131;
-const RECV_PORT = 10134;
 const DEFAULT_SCAN_TIMEOUT = 3000;
 
-const FAMILY_GROUPS: Record<string, string[]> = {
-  Go2: ['231.1.1.1'],
-  G1:  ['231.1.1.2', '239.255.1.1'],
-  // R1, As2 and H2 are Explorer-line robots and announce on the same
-  // multicast groups as G1 (same webrtc_dds_bridge multicast_responder.py).
-  R1:  ['231.1.1.2', '239.255.1.1'],
-  As2: ['231.1.1.2', '239.255.1.1'],
-  H2:  ['231.1.1.2', '239.255.1.1'],
-};
-
-function groupsForFamily(family: string): string[] {
-  return FAMILY_GROUPS[family] || FAMILY_GROUPS.Go2;
-}
-
-// Discovery bucket: the multicast groups (and thus who can reply to a scan)
-// split by chassis class, not exact family — the Explorer robots (G1 / R1 / As2 / H2)
-// share one group set, Go2 has its own. Used to drop genuinely cross-class
-// replies without dropping an R1 robot from a G1 scan (or vice versa).
-function familyBucket(family: string): 'go2' | 'explorer' {
-  return family === 'Go2' ? 'go2' : 'explorer';
-}
-
-// Best-effort family inference from the 16-char SN. Unitree SNs:
-//   Go2: starts with B (e.g. B42D2000OBIB1F)
-//   G1:  starts with E (e.g. E21D6000PBF9ELG5)
-// Returns null when we can't tell — those replies are let through so a new
-// SN format doesn't silently break discovery. R1 SNs aren't reliably known,
-// so they fall through as null and are matched by group + bucket instead.
-function inferFamilyFromSn(sn: string): 'Go2' | 'G1' | null {
-  const c = sn?.[0]?.toUpperCase();
-  if (c === 'B') return 'Go2';
-  if (c === 'E') return 'G1';
-  return null;
-}
-
 function scanForRobots(family: string, timeoutMs = DEFAULT_SCAN_TIMEOUT, sn?: string): Promise<Array<{ sn: string; ip: string }>> {
-  const groups = groupsForFamily(family);
-  const queryPayload = sn
-    ? JSON.stringify({ name: 'unitree_dapengche', sn })
-    : JSON.stringify({ name: 'unitree_dapengche' });
+  const groups = discoveryGroups(family);
+  const queryPayload = discoveryQuery(sn);
   return new Promise((resolve, reject) => {
     const results: Array<{ sn: string; ip: string }> = [];
     const seen = new Set<string>();
@@ -87,27 +37,11 @@ function scanForRobots(family: string, timeoutMs = DEFAULT_SCAN_TIMEOUT, sn?: st
     });
 
     receiver.on('message', (msg) => {
-      try {
-        const data = JSON.parse(msg.toString());
-        if (data.sn && data.ip && !seen.has(data.sn)) {
-          // SN filter: when targeting a specific robot, drop replies from
-          // anyone else (the multicast group can be shared with other
-          // robots on the same LAN that respond to broadcast queries).
-          if (sn && data.sn !== sn) return;
-          // Family filter: port 10134 is shared, so a Go2 announcement can
-          // arrive on an Explorer scan (and vice versa). Drop replies from
-          // the other chassis bucket only — G1 and R1 share a bucket, so an
-          // R1 robot isn't dropped from a G1 scan.
-          const inferred = inferFamilyFromSn(data.sn);
-          if (inferred && familyBucket(inferred) !== familyBucket(family)) {
-            console.log(`[scanner] Dropping cross-family reply: requested=${family} sn=${data.sn} (looks like ${inferred})`);
-            return;
-          }
-          seen.add(data.sn);
-          results.push({ sn: data.sn, ip: data.ip });
-          console.log(`[scanner] Found ${family} robot: SN=${data.sn} IP=${data.ip}`);
-        }
-      } catch { /* ignore non-JSON */ }
+      const robot = parseDiscoveryReply(msg.toString(), family, sn);
+      if (!robot || seen.has(robot.sn)) return;
+      seen.add(robot.sn);
+      results.push(robot);
+      console.log(`[scanner] Found ${family} robot: SN=${robot.sn} IP=${robot.ip}`);
     });
 
     // Join and query on every physical IPv4 interface. With several adapters
@@ -116,7 +50,7 @@ function scanForRobots(family: string, timeoutMs = DEFAULT_SCAN_TIMEOUT, sn?: st
     // robot is on, so the scan comes back empty.
     const ifaces = physicalIpv4Addresses();
 
-    receiver.bind(RECV_PORT, () => {
+    receiver.bind(REPLY_PORT, () => {
       for (const g of groups) {
         if (ifaces.length === 0) {
           try { receiver.addMembership(g); } catch { /* may already be member */ }
@@ -285,16 +219,12 @@ export function robotProxyPlugin(): Plugin {
             // UniStore API (Explorer 2.3.0 StoreFlowApi). Fixed allowlist, so
             // the proxy can't be pointed at an arbitrary host.
             const service = (headers['x-unitree-host'] || '').toLowerCase();
-            const hostname = service === 'unistore'
-              ? 'unistore-api.unitree.com'
-              : region === 'cn'
-                ? 'robot-api.unitree.com'
-                : 'global-robot-api.unitree.com';
+            const hostname = cloudHostname(region, service);
             delete headers['x-unitree-region'];
             delete headers['x-unitree-host'];
 
             // Set User-Agent to match Android app (EdgeOne WAF blocks Node defaults)
-            headers['user-agent'] = 'okhttp/4.11.0';
+            headers['user-agent'] = CLOUD_USER_AGENT;
             // Ask for identity encoding — we don't want the server to gzip/deflate
             // the body. Some endpoints return raw compressed bytes without sending
             // the proper Content-Encoding header, which makes the browser parse

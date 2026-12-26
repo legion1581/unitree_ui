@@ -18,6 +18,7 @@ import { TeachingPage, type TeachAction } from './components/teaching-page';
 import { AccountPage } from './components/account-page';
 import { BtStatusIcon, type BluetoothStatus } from './components/bt-status-icon';
 import { BtPage } from './components/bt-page';
+import { platform } from '../platform';
 import { AppSettingsPage } from './components/app-settings-page';
 import { log } from './logger';
 import { ThemeToggle } from './components/theme-toggle';
@@ -267,8 +268,8 @@ export class App {
 
     // Persistent Bluetooth status icon (mounted on document.body so it survives
     // screen changes). Hidden on the control view where the relay icon takes over.
-    this.btStatusIcon = new BtStatusIcon(document.body);
-    this.btStatusIcon.onStatusChange((s) => {
+    if (platform.hasBle) this.btStatusIcon = new BtStatusIcon(document.body);
+    this.btStatusIcon?.onStatusChange((s) => {
       this.btStatus = s;
       // Update mapping page's inline BT icon if present.
       this.mappingPage?.setBtStatus(s);
@@ -381,7 +382,7 @@ export class App {
       this.btFromLanding = true;
       this.showBtScreen();
     });
-    tiles.appendChild(btBtn);
+    if (platform.hasBle) tiles.appendChild(btBtn);
 
     const settingsBtn = document.createElement('button');
     settingsBtn.className = 'hub-btn hub-btn-secondary';

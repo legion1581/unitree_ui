@@ -6,6 +6,8 @@
 import type { DiscoveredRobot, Platform } from './types';
 
 export const webPlatform: Platform = {
+  hasBle: true,
+
   robotHttp(host, path, init = {}) {
     return fetch(`/robot-api${path}`, {
       ...init,

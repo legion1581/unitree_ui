@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Robots speak plain HTTP at any local address, and address ranges can't
+         be expressed here, so cleartext is allowed except for the cloud. -->
+    <base-config cleartextTrafficPermitted="true" />
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">unitree.com</domain>
+    </domain-config>
+</network-security-config>

@@ -53,6 +53,9 @@ export interface Platform {
   /** Multicast discovery on the family's groups. Listens for `timeoutMs`. */
   scanRobots(family: RobotFamily, timeoutMs: number, sn?: string): Promise<DiscoveredRobot[]>;
 
+  /** False hides everything that needs `bleHttp` / `openBleEvents`. */
+  readonly hasBle: boolean;
+
   /** Request to the BLE backend; same routes as `server/ble_server.py`. */
   bleHttp(path: string, init?: RequestInit): Promise<Response>;
 

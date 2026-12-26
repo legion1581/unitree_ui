@@ -11,15 +11,20 @@
     "ble-server": "python3 server/ble_server.py",
     "scanner": "node server/scanner.mjs",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "android:sync": "npm run build && npx -y -p node@22 node node_modules/@capacitor/cli/bin/capacitor sync android",
+    "android:build": "npm run android:sync && cd android && ./gradlew assembleDebug"
   },
   "devDependencies": {
+    "@capacitor/cli": "^8.7.2",
     "@types/node-forge": "^1.3.14",
     "@types/three": "^0.183.1",
     "typescript": "^5.7.0",
     "vite": "^6.0.0"
   },
   "dependencies": {
+    "@capacitor/android": "^8.7.2",
+    "@capacitor/core": "^8.7.2",
     "fflate": "^0.8.2",
     "node-forge": "^1.3.1",
     "three": "^0.183.2"
