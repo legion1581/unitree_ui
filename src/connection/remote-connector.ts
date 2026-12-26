@@ -28,6 +28,8 @@ function buildHeaders(token: string): Record<string, string> {
     'Channel': 'UMENG_CHANNEL',
     'Token': token,
     'AppName': 'Go2',
+    // Same cloud the account is logged in to; without it the proxy uses global.
+    'X-Unitree-Region': cloudApi.region,
   };
 }
 
