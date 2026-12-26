@@ -35,6 +35,9 @@ if the tag doesn't match `package.json`. It needs these repository secrets:
 | `ANDROID_KEYSTORE_PASSWORD` | password of the store and the key |
 | `ANDROID_KEY_ALIAS` | key alias |
 
+The local copy lives in `android/signing/` (`release.keystore`, `password.txt`, alias `unitree-ui`). Git ignores that
+folder, and `git clean -fdx` deletes it.
+
 Keep a backup of the keystore: Android only installs an update signed with the same key. Local debug builds are signed
 with another key, so uninstall one before installing the other.
 
