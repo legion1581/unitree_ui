@@ -6,9 +6,8 @@
 
 import { btBackend } from '../../api/bt-backend';
 import { getCachedAesKey, setCachedAesKey } from '../../api/aes-key-derive';
+import { platform } from '../../platform';
 import { makeCopyButton } from './copy-button';
-
-const BLE_API = '/ble-api';
 
 interface RobotStatus { connected: boolean; address: string; protocol: string; }
 interface RemoteStatus { connected: boolean; address: string; name: string; }
@@ -139,7 +138,7 @@ export class BtPage {
   }
 
   private async fetchJSON<T>(path: string, opts?: RequestInit, timeoutMs: number = 15000): Promise<T> {
-    const resp = await fetch(`${BLE_API}${path}`, { ...opts, signal: AbortSignal.timeout(timeoutMs) });
+    const resp = await platform.bleHttp(path, { ...opts, signal: AbortSignal.timeout(timeoutMs) });
     if (!resp.ok) {
       const body = await resp.text();
       try { throw new Error(JSON.parse(body).detail || body); }
@@ -765,7 +764,7 @@ export class BtPage {
               // Backend now runs the full GCM handshake (GET_TIME_3 →
               // CHECK_3 ack) before returning, which can take up to ~10 s
               // when this call races ahead of /connect. Give it room.
-              const resp = await fetch(`${BLE_API}/v3/aes-key?key=${encodeURIComponent(v.toLowerCase())}`, { method: 'POST', signal: AbortSignal.timeout(15000) });
+              const resp = await platform.bleHttp(`/v3/aes-key?key=${encodeURIComponent(v.toLowerCase())}`, { method: 'POST', signal: AbortSignal.timeout(15000) });
               if (!resp.ok) {
                 const body = await resp.text();
                 status.textContent = `key rejected: ${body.slice(0, 60)}`;

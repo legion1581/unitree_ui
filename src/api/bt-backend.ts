@@ -1,61 +1,66 @@
 /**
- * Singleton WebSocket client for the BLE backend (/ble-api/ws).
+ * Singleton client for the BLE backend's push channel.
  * Topic-based pub/sub — subscribers only receive events they opted into.
  * Auto-reconnects with exponential backoff; automatically re-subscribes
  * to active topics after reconnect.
  */
 
+import { platform, type BleEventChannel } from '../platform';
+
 type Topic = 'status' | 'adapters' | 'remote_state';
 type Handler = (data: any) => void;
 
-const WS_PATH = '/ble-api/ws';
-
 class BtBackendConnection {
-  private ws: WebSocket | null = null;
+  private channel: BleEventChannel | null = null;
+  private open = false;
   private handlers: Map<Topic, Set<Handler>> = new Map();
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private outbox: string[] = [];  // messages queued while socket is connecting
+  private outbox: string[] = [];  // messages queued while the channel is connecting
 
   constructor() {
     this.connect();
   }
 
   private connect(): void {
-    const url = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${WS_PATH}`;
     try {
-      this.ws = new WebSocket(url);
+      this.channel = platform.openBleEvents({
+        onOpen: () => this.onOpen(),
+        onMessage: (raw) => this.onMessage(raw),
+        onClose: () => {
+          this.channel = null;
+          this.open = false;
+          this.scheduleReconnect();
+        },
+      });
     } catch {
       this.scheduleReconnect();
-      return;
     }
-    this.ws.onopen = () => {
-      this.reconnectAttempt = 0;
-      // Resubscribe to all topics that currently have listeners
-      for (const topic of this.handlers.keys()) {
-        if (this.handlers.get(topic)!.size > 0) {
-          this.send({ type: 'subscribe', topic });
-        }
+  }
+
+  private onOpen(): void {
+    this.open = true;
+    this.reconnectAttempt = 0;
+    // Resubscribe to all topics that currently have listeners
+    for (const topic of this.handlers.keys()) {
+      if (this.handlers.get(topic)!.size > 0) {
+        this.send({ type: 'subscribe', topic });
       }
-      // Flush queued messages
-      for (const msg of this.outbox) this.ws?.send(msg);
-      this.outbox = [];
-    };
-    this.ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(ev.data) as { type: Topic; data: any };
-        const set = this.handlers.get(msg.type);
-        if (!set) return;
-        for (const cb of set) {
-          try { cb(msg.data); } catch { /* swallow handler errors */ }
-        }
-      } catch { /* ignore malformed frame */ }
-    };
-    this.ws.onclose = () => {
-      this.ws = null;
-      this.scheduleReconnect();
-    };
-    this.ws.onerror = () => { /* onclose handles reconnect */ };
+    }
+    // Flush queued messages
+    for (const msg of this.outbox) this.channel?.send(msg);
+    this.outbox = [];
+  }
+
+  private onMessage(raw: string): void {
+    try {
+      const msg = JSON.parse(raw) as { type: Topic; data: any };
+      const set = this.handlers.get(msg.type);
+      if (!set) return;
+      for (const cb of set) {
+        try { cb(msg.data); } catch { /* swallow handler errors */ }
+      }
+    } catch { /* ignore malformed frame */ }
   }
 
   private scheduleReconnect(): void {
@@ -70,8 +75,8 @@ class BtBackendConnection {
 
   private send(msg: object): void {
     const raw = JSON.stringify(msg);
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(raw);
+    if (this.channel && this.open) {
+      this.channel.send(raw);
     } else {
       this.outbox.push(raw);
     }

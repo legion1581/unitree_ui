@@ -1,14 +1,15 @@
 /**
  * Unitree Cloud API Client
  * Ported from unitree_account_manager/unitree_api.py
- * Uses browser-native fetch() + Vite proxy to bypass CORS/WAF
+ * Requests go through the platform layer, which deals with CORS and the WAF
  */
 
 import forge from 'node-forge';
 import { setCachedAesKey } from './aes-key-derive';
+// `platform` in this file is the phone we identify as (Android / iOS).
+import { platform as hostPlatform } from '../platform';
 import { log } from '../ui/logger';
 
-const API_BASE = '/unitree-api';
 const FIRMWARE_CDN = 'https://firmware-cdn.unitree.com';
 const SIGN_SECRET = 'XyvkwK45hp5PHfA8';
 
@@ -92,9 +93,8 @@ export function familyForSeries(series: string): RobotFamily | null {
   return null;
 }
 
-// Region selects which Unitree cloud endpoint the Vite proxy forwards to.
-// Sent as the `X-Unitree-Region` header; the proxy maps it to a hostname and
-// strips the header before forwarding upstream.
+// Region selects which Unitree cloud endpoint a request goes to; the platform
+// layer maps it to a hostname.
 export type Region = 'global' | 'cn';
 export const REGIONS: ReadonlyArray<Region> = ['global', 'cn'];
 
@@ -175,7 +175,6 @@ function buildHeaders(
   token = '',
   platform: Platform = 'Android',
   family: RobotFamily = 'Go2',
-  region: Region = 'global',
 ): Record<string, string> {
   const ts = Date.now().toString();
   const nonce = crypto.randomUUID?.()?.replace(/-/g, '') || md5(ts + Math.random());
@@ -192,7 +191,6 @@ function buildHeaders(
     'Channel': 'release',
     'Token': token,
     'AppName': APP_NAME[family],
-    'X-Unitree-Region': region,
   };
 
   // DeviceId fields are pipe-joined to match the Unitree Explorer / Go2 apps —
@@ -348,7 +346,7 @@ export interface StorePage<T> {
 
 /** Which Unitree backend a request targets. Default = the robot API
  *  (global-robot-api / robot-api); 'unistore' = unistore-api.unitree.com. */
-type CloudService = 'unistore';
+export type CloudService = 'unistore';
 const UNISTORE_APP_VERSION = '2.3.0';
 
 interface ApiResponse<T = unknown> {
@@ -536,8 +534,8 @@ export class UnitreeCloudAPI {
 
   private async request<T>(method: string, path: string, params?: Record<string, string>, platform: Platform = 'Android', familyOverride?: RobotFamily, service?: CloudService): Promise<ApiResponse<T>> {
     const url = method === 'GET' && params
-      ? `${API_BASE}/${path}?${new URLSearchParams(params)}`
-      : `${API_BASE}/${path}`;
+      ? `${path}?${new URLSearchParams(params)}`
+      : path;
 
     const family = familyOverride ?? this._family;
     const t0 = performance.now();
@@ -555,19 +553,20 @@ export class UnitreeCloudAPI {
 
     let resp: Response;
     try {
-      resp = await fetch(url, {
+      resp = await hostPlatform.cloudHttp(url, {
         method,
+        region: this._region,
+        service,
         headers: service === 'unistore'
           ? {
-              ...buildHeaders(this.token, platform, family, this._region),
+              ...buildHeaders(this.token, platform, family),
               // Explorer 2.3.0 StoreFlowApi: same signed headers, but the
               // store wants the 2.3.0 app version (UniStore needs Explorer
               // ≥ 2.3.0) and the lowercase `region` header the app adds.
-              'X-Unitree-Host': 'unistore',
               'AppVersion': UNISTORE_APP_VERSION,
               'region': this._region === 'cn' ? 'cn' : 'global',
             }
-          : buildHeaders(this.token, platform, family, this._region),
+          : buildHeaders(this.token, platform, family),
         body: method === 'POST' && params ? new URLSearchParams(params) : undefined,
         signal: AbortSignal.timeout(15000),
       });
@@ -1098,8 +1097,8 @@ export class UnitreeCloudAPI {
 
   // ─── UniStore (Explorer 2.3.0 StoreFlowApi) ──────────────────────
   // unistore-api.unitree.com/app/user/action/* — same signed headers as
-  // the robot API (AppName B2 / Explorer account), routed by the proxy via
-  // X-Unitree-Host. List type mirrors the app's Function-menu tiles:
+  // the robot API (AppName B2 / Explorer account), routed by
+  // `service`. List type mirrors the app's Function-menu tiles:
   //   6 = App Store (relate/list), 7 = developer test apps (test/list).
   // `type` is also passed to the download-token call.
 

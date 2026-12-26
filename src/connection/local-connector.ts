@@ -5,6 +5,7 @@ import { LOCAL_PORT, LOCAL_OFFER_PORT } from './modes';
 import { WebRTCConnection } from './webrtc';
 import { cloudApi } from '../api/unitree-cloud';
 import { getCachedAesKey, setCachedAesKey, clearCachedAesKey } from '../api/aes-key-derive';
+import { platform } from '../platform';
 import { log } from '../ui/logger';
 
 // Log prefix follows the active family at call time so a Go2 vs G1
@@ -17,16 +18,6 @@ export interface AesKeyPromptOptions {
   previousKeyFailed?: boolean;
 }
 export type AesKeyPrompter = (sn: string, opts?: AesKeyPromptOptions) => Promise<string>;
-
-function proxyUrl(path: string): string {
-  return `/robot-api${path}`;
-}
-
-function proxyHeaders(host: string, contentType?: string): Record<string, string> {
-  const headers: Record<string, string> = { 'X-Robot-Host': host };
-  if (contentType) headers['Content-Type'] = contentType;
-  return headers;
-}
 
 function extractPathEnding(data1: string): string {
   const tail = data1.slice(-10);
@@ -95,9 +86,8 @@ async function detectPort(ip: string): Promise<'new' | 'old'> {
   let newStatus = 'not tried';
   let oldStatus = 'not tried';
   try {
-    const resp = await fetch(proxyUrl('/con_notify'), {
+    const resp = await platform.robotHttp(`${ip}:${LOCAL_PORT}`, '/con_notify', {
       method: 'POST',
-      headers: proxyHeaders(`${ip}:${LOCAL_PORT}`),
       signal: AbortSignal.timeout(3000),
     });
     newStatus = `HTTP ${resp.status}`;
@@ -110,9 +100,8 @@ async function detectPort(ip: string): Promise<'new' | 'old'> {
   }
 
   try {
-    const resp = await fetch(proxyUrl('/'), {
+    const resp = await platform.robotHttp(`${ip}:${LOCAL_OFFER_PORT}`, '/', {
       method: 'HEAD',
-      headers: proxyHeaders(`${ip}:${LOCAL_OFFER_PORT}`),
       signal: AbortSignal.timeout(3000),
     });
     oldStatus = `HTTP ${resp.status}`;
@@ -202,10 +191,7 @@ async function exchangeSdpNew(
 
   // Step 1: con_notify — get public key
   log.webrtc.info(`${tag()} Sending con_notify to ${host}...`);
-  const notifyResp = await fetch(proxyUrl('/con_notify'), {
-    method: 'POST',
-    headers: proxyHeaders(host),
-  });
+  const notifyResp = await platform.robotHttp(host, '/con_notify', { method: 'POST' });
 
   if (!notifyResp.ok) {
     throw new Error(`con_notify failed: HTTP ${notifyResp.status}`);
@@ -239,9 +225,9 @@ async function exchangeSdpNew(
   });
 
   log.webrtc.info(`${tag()} Sending con_ing_${pathEnding} (body: ${body.length} bytes)...`);
-  const ingResp = await fetch(proxyUrl(`/con_ing_${pathEnding}`), {
+  const ingResp = await platform.robotHttp(host, `/con_ing_${pathEnding}`, {
     method: 'POST',
-    headers: proxyHeaders(host, 'application/x-www-form-urlencoded'),
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body,
   });
 
@@ -264,9 +250,9 @@ async function exchangeSdpOld(ip: string, payload: SdpPayload): Promise<string> 
   const host = `${ip}:${LOCAL_OFFER_PORT}`;
 
   log.webrtc.info(`${tag()} Sending SDP to ${host}/offer...`);
-  const resp = await fetch(proxyUrl('/offer'), {
+  const resp = await platform.robotHttp(host, '/offer', {
     method: 'POST',
-    headers: proxyHeaders(host, 'application/json'),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
 

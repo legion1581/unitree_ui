@@ -5,6 +5,7 @@
 import forge from 'node-forge';
 import { cloudApi, getLastResponseMeta, ACCOUNT_FAMILY_LABEL, type RobotDevice, type UserInfo, type FirmwareInfo, type TutorialGroup, type ChangelogEntry, type AppVersionInfo } from '../../api/unitree-cloud';
 import { setCachedAesKey, clearCachedAesKey, rsaEncryptSn } from '../../api/aes-key-derive';
+import { platform } from '../../platform';
 import { buildCloudPrefsRow } from './cloud-prefs';
 import { makeCopyButton } from './copy-button';
 import { OtaController, type Family as OtaFamily, type OtaState } from '../../api/ota-controller';
@@ -429,8 +430,8 @@ export class AccountPage {
           const headers = Object.fromEntries(
             Object.entries(cloudApi['request'] ? {} : {}).filter(([k]) => k !== 'Content-Type')
           );
-          // Use raw fetch with token
-          const resp = await fetch('/unitree-api/attachment/upload', {
+          // Multipart, so it bypasses cloudApi's form-encoded request()
+          const resp = await platform.cloudHttp('attachment/upload', {
             method: 'POST',
             headers: { 'Token': cloudApi.accessToken },
             body: formData,
