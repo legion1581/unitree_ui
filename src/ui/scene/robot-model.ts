@@ -23,7 +23,17 @@ const JOINT_ORDER = ['hip', 'thigh', 'calf'] as const;
 // Model placed at odom.z + offset, so body sits near ground when odom.z ~ 0.3
 const BODY_HEIGHT_OFFSET = -0.3;
 
-export class RobotModel {
+/** What Scene3D needs from a robot model. getPosition is the robot's place on the ground. */
+export interface SceneRobot {
+  updateMotorState(motors: Array<{ q: number }>): void;
+  updateOdom(position: { x: number; y: number; z: number }, orientation: { x: number; y: number; z: number; w: number }): void;
+  setRadarSpinning(spinning: boolean): void;
+  getPosition(): THREE.Vector3;
+  getQuaternion(): THREE.Quaternion;
+  destroy(): void;
+}
+
+export class RobotModel implements SceneRobot {
   private model: THREE.Group | null = null;
   private parent: THREE.Object3D;
   private joints: Map<string, Joint> = new Map();

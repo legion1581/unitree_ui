@@ -649,13 +649,8 @@ export class App {
     // main-view and pip on tap. G1 has no 3D scene (camera is the only
     // view), so the PIP would be empty in one mode and redundant in the
     // other — skip it on humanoid families.
-    if (cloudApi.connectFamily === 'Go2') {
-      this.pipCamera = new PipCamera(this.controlUi);
-      if (this.videoStream) {
-        this.pipCamera.setStream(this.videoStream);
-      }
-      this.pipCamera.setOnTap(() => this.toggleViewMode());
-    }
+    // As2 gets it with the first LiDAR map (showAs2Lidar).
+    if (cloudApi.connectFamily === 'Go2') this.mountPipCamera();
 
     // Settings drawer — mounted on document.body so the slide-in
     // animation isn't clipped by the control overlay.
@@ -1232,12 +1227,64 @@ export class App {
     this.showHubScreen();
   }
 
+  private mountPipCamera(): void {
+    if (!this.controlUi) return;
+    this.pipCamera = new PipCamera(this.controlUi);
+    if (this.videoStream) this.pipCamera.setStream(this.videoStream);
+    this.pipCamera.setOnTap(() => this.toggleViewMode());
+  }
+
+  private async mountScene3D(robot: 'Go2' | 'As2'): Promise<void> {
+    const { Scene3D: S3D } = await import('./scene/scene');
+    const canvas = document.createElement('canvas');
+    canvas.id = 'three-canvas';
+    this.root.insertBefore(canvas, this.controlUi);
+    this.scene3d = new S3D(canvas, robot);
+    // Surface the APK's toastMsg_4 / _5 — a one-liner indicating the
+    // view that was just entered. Reuses the estop-toast surface for
+    // visual consistency.
+    this.scene3d.onViewChange = (view) => {
+      const label = view === 'follow' ? 'Robot view' : 'Holistic view';
+      this.showSceneToast(`Switched to ${label}`);
+    };
+  }
+
+  /**
+   * As2: the LiDAR is an add-on, so the control screen starts as camera only and gets the 3D map
+   * (PIP, tap to swap) once the robot sends one.
+   */
+  private as2LidarMounting = false;
+  /** Control screen on which the 3D view failed (no WebGL): not tried again there. */
+  private as2LidarFailedOn: HTMLElement | null = null;
+  private async showAs2Lidar(): Promise<void> {
+    const ui = this.controlUi;
+    if (this.as2LidarMounting || this.scene3d || this.currentScreen !== 'control' || this.as2LidarFailedOn === ui) return;
+    this.as2LidarMounting = true;
+    try {
+      await this.mountScene3D('As2');
+      if (this.controlUi !== ui || this.currentScreen !== 'control') {   // left while loading
+        (this.scene3d as Scene3D | null)?.destroy(); this.scene3d = null;
+        document.getElementById('three-canvas')?.remove();
+        return;
+      }
+      this.mountPipCamera();
+      this.setViewMode('video');
+    } catch (err) {
+      log.ui.warn('[as2] 3D view not available:', err);
+      document.getElementById('three-canvas')?.remove();
+      this.as2LidarFailedOn = ui;
+    } finally {
+      this.as2LidarMounting = false;
+    }
+  }
+
   private async init3DScene(): Promise<void> {
     // G1's Explorer webview ships no 3D model — the camera stream IS the
     // view. Skip Scene3D / Go2.glb load; mount the fullscreen video bg
     // immediately and lock viewMode to 'video' so the rest of the UI
     // (toggle, PIP) doesn't try to swap with a non-existent canvas.
-    // As2 and H2 ship no 3D model in the Explorer either — same video view.
+    // H2 has no 3D model in the Explorer either; As2 adds the 3D map later, if it
+    // has a LiDAR (showAs2Lidar).
     if (cloudApi.connectFamily !== 'Go2') {
       this.viewMode = 'video';
       this.videoBg = document.createElement('video');
@@ -1267,18 +1314,7 @@ export class App {
       return;
     }
     try {
-      const { Scene3D: S3D } = await import('./scene/scene');
-      const canvas = document.createElement('canvas');
-      canvas.id = 'three-canvas';
-      this.root.insertBefore(canvas, this.controlUi);
-      this.scene3d = new S3D(canvas);
-      // Surface the APK's toastMsg_4 / _5 — a one-liner indicating the
-      // view that was just entered. Reuses the estop-toast surface for
-      // visual consistency.
-      this.scene3d.onViewChange = (view) => {
-        const label = view === 'follow' ? 'Robot view' : 'Holistic view';
-        this.showSceneToast(`Switched to ${label}`);
-      };
+      await this.mountScene3D('Go2');
     } catch (err) {
       log.ui.warn('[go2:ui] WebGL not available:', err);
       this.root.classList.add('no-webgl');
@@ -1552,11 +1588,15 @@ export class App {
       this.dataHandler.subscribe(RTC_TOPIC.MAIN_BOARD_STATE);
     } else if (cloudApi.connectFamily === 'As2') {
       // As2 follows the Explorer's A2 path: battery + mainboard on their own
-      // topics, plus the second pack on secondary_bmsstate. No LiDAR switch —
-      // the Explorer never toggles it for A2.
+      // topics, plus the second pack on secondary_bmsstate. An add-on LiDAR
+      // (Unitree L2, Mid-360, JT128) is started by the robot itself: its
+      // driver ignores rt/utlidar/switch and sends no robot_pose, the pose
+      // comes with the sport mode state.
       this.dataHandler.subscribe(RTC_TOPIC.BMS_STATE);
       this.dataHandler.subscribe(RTC_TOPIC.SECONDARY_BMS_STATE);
       this.dataHandler.subscribe(RTC_TOPIC.MAIN_BOARD_STATE);
+      this.dataHandler.subscribe(RTC_TOPIC.LIDAR_ARRAY);
+      this.dataHandler.subscribe(RTC_TOPIC.LIDAR_STATE);
     } else {
       this.dataHandler.subscribe(RTC_TOPIC.ROBOT_ODOM);
       this.dataHandler.subscribe(RTC_TOPIC.LIDAR_ARRAY);
@@ -2167,6 +2207,8 @@ export class App {
   }
 
   private handleLidarData(data: unknown): void {
+    if (!this.settingsState.lidarOn) return;
+    if (cloudApi.connectFamily === 'As2' && !this.scene3d) void this.showAs2Lidar();
     if (!this.scene3d) return;
     this.scene3d.voxelMap.processCompressed(data);
   }
@@ -3254,6 +3296,13 @@ export class App {
 
   private sendLidarToggle(enabled: boolean): void {
     this.settingsState.lidarOn = enabled;
+    if (cloudApi.connectFamily === 'As2') {
+      // Its driver has no off switch: stop the stream to us instead.
+      if (enabled) this.dataHandler?.subscribe(RTC_TOPIC.LIDAR_ARRAY);
+      else this.dataHandler?.unsubscribe(RTC_TOPIC.LIDAR_ARRAY);
+      if (!enabled) this.scene3d?.voxelMap.clear();
+      return;
+    }
     const state = enabled ? 'ON' : 'OFF';
     for (let i = 0; i < 5; i++) {
       setTimeout(() => this.dataHandler?.publish(RTC_TOPIC.LIDAR_SWITCH, state), i * 100);

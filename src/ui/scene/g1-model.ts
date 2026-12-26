@@ -1,7 +1,6 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { log } from '../logger';
+import { disposeUrdf, loadUrdfModel, setUrdfJoint, type UrdfJoint } from './urdf-model';
 
 /**
  * G1 robot model for the SLAM view — the same model the Explorer app's /newSlam page
@@ -14,13 +13,6 @@ import { log } from '../logger';
  * the robot's real angles from rt/lf/lowstate when they arrive; until then it stands
  * in the app's idle pose. The lower foot is planted on z = 0 (the SLAM view's floor).
  */
-
-interface UrdfVisual { mesh: string; xyz: number[]; rpy: number[] }
-interface UrdfJoint {
-  name: string; type: string; parent: string; child: string;
-  xyz: number[]; rpy: number[]; axis?: number[]; limit?: [number, number];
-}
-interface UrdfTree { root: string; links: Record<string, UrdfVisual[]>; joints: UrdfJoint[] }
 
 /** lowstate motor_state slot of each joint (G1 29-slot order; 23-DOF leaves 13/14/20/21/27/28 unused). */
 const LOWSTATE_SLOT: Record<string, number> = {
@@ -47,20 +39,12 @@ const FEET = ['left_ankle_roll_link', 'right_ankle_roll_link'];
 /** lowstate older than this → back to the idle pose (robot stopped publishing). */
 const STALE_MS = 1500;
 
-interface JointNode { motion: THREE.Object3D; axis: THREE.Vector3; limit?: [number, number] }
-
-/** URDF rpy (fixed-axis roll, pitch, yaw) as a three.js rotation. */
-function urdfRot(o: THREE.Object3D, xyz: number[], rpy: number[]): void {
-  o.position.set(xyz[0], xyz[1], xyz[2]);
-  o.quaternion.setFromEuler(new THREE.Euler(rpy[0], rpy[1], rpy[2], 'ZYX'));
-}
-
 export class G1Model {
   /** Placed by the SLAM scene at the robot's ground position + yaw. */
   readonly group = new THREE.Group();
   /** Lifted so the lower foot touches z = 0. */
   private body = new THREE.Group();
-  private joints = new Map<string, JointNode>();
+  private joints = new Map<string, UrdfJoint>();
   private links = new Map<string, THREE.Object3D>();
   /** Bottom corners of each foot mesh, in its link frame. */
   private soles: Array<{ link: THREE.Object3D; pts: THREE.Vector3[] }> = [];
@@ -77,11 +61,10 @@ export class G1Model {
 
   private async load(): Promise<void> {
     try {
-      const [tree, gltf] = await Promise.all([
-        fetch('/models/g1/g1_23dof.json').then(r => { if (!r.ok) throw new Error(`json ${r.status}`); return r.json() as Promise<UrdfTree>; }),
-        new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync('/models/g1/g1_23dof.glb'),
-      ]);
-      this.build(tree, gltf.scene);
+      const m = await loadUrdfModel('/models/g1/g1_23dof');
+      this.joints = m.joints; this.links = m.links;
+      this.body.add(m.root);
+      this.findSoles();
       this.ready = true;
       this.applyPose(IDLE_POSE);
       log.scene.info('[g1model] loaded');
@@ -90,32 +73,7 @@ export class G1Model {
     }
   }
 
-  private build(tree: UrdfTree, meshes: THREE.Object3D): void {
-    const linkObj = (name: string): THREE.Object3D => {
-      let o = this.links.get(name);
-      if (o) return o;
-      o = new THREE.Group(); o.name = name; this.links.set(name, o);
-      for (const v of tree.links[name] ?? []) {
-        const src = meshes.getObjectByName(v.mesh);
-        if (!src) continue;
-        const vis = new THREE.Group(); urdfRot(vis, v.xyz, v.rpy);
-        const m = src.clone(true);            // keeps the node's dequantization transform
-        m.traverse(c => { if ((c as THREE.Mesh).isMesh) { c.castShadow = true; c.receiveShadow = true; } });
-        vis.add(m); o.add(vis);
-      }
-      return o;
-    };
-    this.body.add(linkObj(tree.root));
-    for (const j of tree.joints) {
-      const frame = new THREE.Group(); urdfRot(frame, j.xyz, j.rpy);   // joint origin in the parent link
-      const motion = new THREE.Group();                                 // rotated by the joint angle
-      frame.add(motion); motion.add(linkObj(j.child));
-      linkObj(j.parent).add(frame);
-      if (j.type === 'revolute' || j.type === 'continuous') {
-        const a = j.axis ?? [1, 0, 0];
-        this.joints.set(j.name, { motion, axis: new THREE.Vector3(a[0], a[1], a[2]).normalize(), limit: j.limit });
-      }
-    }
+  private findSoles(): void {
     // Foot soles: the 4 bottom corners of each ankle_roll mesh's box, in the link frame.
     this.body.updateMatrixWorld(true);
     for (const name of FEET) {
@@ -141,9 +99,7 @@ export class G1Model {
 
   private applyPose(q: Record<string, number>): void {
     for (const [name, j] of this.joints) {
-      let a = q[name] ?? 0;
-      if (j.limit) a = Math.min(j.limit[1], Math.max(j.limit[0], a));
-      j.motion.quaternion.setFromAxisAngle(j.axis, a);
+      setUrdfJoint(j, q[name] ?? 0);
     }
     this.plant();
   }
@@ -184,10 +140,6 @@ export class G1Model {
   }
 
   dispose(): void {
-    this.group.parent?.remove(this.group);
-    this.group.traverse(c => {
-      const m = c as THREE.Mesh;
-      if (m.isMesh) { m.geometry?.dispose(); (Array.isArray(m.material) ? m.material : [m.material]).forEach(x => x?.dispose()); }
-    });
+    disposeUrdf(this.group);
   }
 }

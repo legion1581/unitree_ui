@@ -22,6 +22,8 @@ export class VoxelMap {
   private worker: Worker | null = null;
   private throttleTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingData: unknown = null;
+  /** False after clear(): a frame still being decoded must not come back. */
+  private live = false;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -71,6 +73,7 @@ export class VoxelMap {
     if (!this.worker) return;
 
     // Throttle to 150ms (matching APK)
+    this.live = true;
     this.pendingData = data;
     if (this.throttleTimer) return;
 
@@ -86,7 +89,7 @@ export class VoxelMap {
   private applyGeometry(result: VoxelWorkerResult): void {
     const { geometryData, resolution, origin } = result;
 
-    if (geometryData.face_count === 0) return;
+    if (!this.live || geometryData.face_count === 0) return;
 
     // Ensure typed arrays after worker postMessage
     const positions = geometryData.positions instanceof Uint8Array
@@ -129,6 +132,8 @@ export class VoxelMap {
   }
 
   clear(): void {
+    this.live = false;
+    this.pendingData = null;
     if (this.mesh) {
       this.scene.remove(this.mesh);
       this.mesh.geometry.dispose();

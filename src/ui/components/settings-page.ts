@@ -170,10 +170,10 @@ export class SettingsPage {
     this.appendIfPopulated(content, multimedia);
 
     // ── Navigation ── obstacle avoidance + LiDAR (perception / motion).
-    // Both are quadruped-only — G1 has no equivalents.
-    if (isGo2) {
+    // Quadruped-only: G1 has no equivalents, As2 has no obstacle avoidance.
+    if (isGo2 || family === 'As2') {
       const navigation = this.buildCategory('Navigation');
-      navigation.appendChild(this.buildToggleSection(
+      if (isGo2) navigation.appendChild(this.buildToggleSection(
         'Obstacle Avoidance',
         'Enable the radar-based obstacle-avoidance assist while moving.',
         this.state.radarOn,
@@ -185,7 +185,8 @@ export class SettingsPage {
       ));
       navigation.appendChild(this.buildToggleSection(
         'LiDAR',
-        'Stream MID-360 point cloud data (also drives the SLAM scene).',
+        isGo2 ? 'Stream MID-360 point cloud data (also drives the SLAM scene).'
+          : 'Show the 3D map from an add-on LiDAR.',
         this.state.lidarOn,
         (on) => {
           this.state.lidarOn = on;

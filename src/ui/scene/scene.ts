@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
-import { RobotModel } from './robot-model';
+import { RobotModel, type SceneRobot } from './robot-model';
+import { As2Model } from './as2-model';
 import { VoxelMap } from './voxel-map';
 import { theme } from '../theme';
 
@@ -10,7 +11,7 @@ export class Scene3D {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   controls: OrbitControls;
-  robotModel: RobotModel;
+  robotModel: SceneRobot;
   voxelMap: VoxelMap;
   private animationId: number = 0;
   private grid: THREE.GridHelper | null = null;
@@ -44,7 +45,7 @@ export class Scene3D {
   // returns a real value.
   private static readonly INITIAL_ROBOT_POS = new THREE.Vector3(0, 0, -0.3);
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, robot: 'Go2' | 'As2' = 'Go2') {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
     this.renderer.setPixelRatio(window.devicePixelRatio);
     this.renderer.shadowMap.enabled = true;
@@ -83,7 +84,7 @@ export class Scene3D {
     this.setupGrid();
     this.loadEnvironment();
 
-    this.robotModel = new RobotModel(this.scene);
+    this.robotModel = robot === 'As2' ? new As2Model(this.scene) : new RobotModel(this.scene);
     this.voxelMap = new VoxelMap(this.scene);
 
     // Double-tap detection on canvas
