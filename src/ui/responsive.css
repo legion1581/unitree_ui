@@ -164,8 +164,12 @@ label:has(input[type=checkbox]:focus-visible) {
 }
 .mapping-modal { max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); overflow-y: auto; }
 
-/* ── 4K without display scaling ── */
-@media (min-width: 2400px) and (min-height: 1300px) {
+/* ── 4K (UHD) without display scaling ──
+   Only genuine 4K+ at 100% OS scaling: the min-height 1800 keeps this off
+   2560×1440 and 3440×1440 desktops (where it used to oversize the connect
+   modal and hub 1.8×). A 4K panel at 150% scaling reports ~2560×1440 and so
+   also stays at normal size, which is what we want. */
+@media (min-width: 3200px) and (min-height: 1800px) {
   .landing-container, .connection-modal, .hub-container { zoom: 1.8; max-height: calc((100dvh - 32px) / 1.8); }
   .page-header, .page-content { zoom: 1.5; }
 }
