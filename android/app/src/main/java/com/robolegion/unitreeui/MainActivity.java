@@ -2,6 +2,7 @@ package com.robolegion.unitreeui;
 
 import android.os.Bundle;
 import android.view.WindowManager;
+import androidx.activity.OnBackPressedCallback;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -17,6 +18,19 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         // The screen must not time out while driving a robot.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                goBack();
+            }
+        });
+    }
+
+    /** The page goes back one step (src/ui/back.ts). On the first screen the app goes to the background. */
+    private void goBack() {
+        getBridge().getWebView().evaluateJavascript("!!(window.unitreeBack && window.unitreeBack())", (handled) -> {
+            if (!"true".equals(handled)) moveTaskToBack(true);
+        });
     }
 
     @Override

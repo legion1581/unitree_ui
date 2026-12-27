@@ -50,26 +50,27 @@ label:has(input[type=checkbox]:focus-visible) {
   .page-header { padding: 6px 16px; }
 }
 
-/* Connect screen in landscape: options on the left, robot on the right. */
+/* Landscape phones: no room to stack labels above their fields, so the connect
+   form is one column of rows with the label beside the field. */
 @media (max-height: 480px) and (min-width: 601px) {
-  .connection-modal { width: 620px; }
+  .connection-modal { width: 480px; }
   .hub-container { width: 760px; }
   .landing-container .hub-btn { width: 128px; }
 
-  .conn-grid {
+  .conn-grid { position: relative; }
+  .conn-grid > .conn-back-row { position: absolute; top: 0; left: 0; z-index: 1; margin: 0; }
+  .conn-grid .form-group,
+  .conn-grid #scan-sn-row {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    grid-template-rows: auto auto auto 1fr auto;
-    column-gap: 20px;
+    grid-template-columns: 124px 1fr;
+    align-items: center;
+    margin-bottom: 8px;
   }
-  .conn-grid > .conn-back-row { grid-area: 1 / 1; z-index: 1; justify-self: start; margin: 0; }
-  .conn-grid > .conn-title { grid-area: 1 / 1 / 2 / 3; }
-  .conn-grid > .cloud-prefs-row { grid-column: 1 / 3; }
-  .conn-grid > .conn-mode-group { grid-area: 3 / 1; }
-  .conn-grid > #ip-group,
-  .conn-grid > #robot-picker-group { grid-area: 3 / 2 / 5 / 3; }
-  .conn-grid > .btn-connect { grid-area: 4 / 1; align-self: start; margin-top: 8px; }
-  .conn-grid > .status { grid-area: 5 / 1 / 6 / 3; }
+  .conn-grid .form-group label { margin: 0; }
+  .conn-grid #scan-sn-row { grid-column: 1 / 3; }
+  .conn-grid .conn-remote-hint,
+  .conn-grid .scan-results { grid-column: 2; }
+  .conn-grid > .btn-connect { margin-top: 4px; }
 }
 
 @media (max-width: 600px) {
@@ -167,4 +168,20 @@ label:has(input[type=checkbox]:focus-visible) {
 @media (min-width: 2400px) and (min-height: 1300px) {
   .landing-container, .connection-modal, .hub-container { zoom: 1.8; max-height: calc((100dvh - 32px) / 1.8); }
   .page-header, .page-content { zoom: 1.5; }
+}
+
+/* Android Back on the hub: "press again" hint. */
+.back-hint {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  z-index: 10001;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: rgba(40, 44, 54, 0.96);
+  color: #fff;
+  font-size: 14px;
+  white-space: nowrap;
+  pointer-events: none;
 }

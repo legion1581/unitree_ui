@@ -823,7 +823,7 @@ export class AccountPage {
     this.content.innerHTML = '<div style="color:#666;padding:20px;">Loading...</div>';
 
     const backLink = document.createElement('button');
-    backLink.className = 'acct-btn';
+    backLink.className = 'acct-btn acct-back-link';
     backLink.style.cssText = 'background:transparent;color:#4fc3f7;border:none;padding:0;font-size:13px;margin-bottom:12px;cursor:pointer;';
     backLink.textContent = '← Back to devices';
     backLink.addEventListener('click', () => this.switchTab('devices'));
@@ -992,7 +992,7 @@ export class AccountPage {
     this.content.innerHTML = '';
 
     const backLink = document.createElement('button');
-    backLink.className = 'acct-btn';
+    backLink.className = 'acct-btn acct-back-link';
     backLink.style.cssText = 'background:transparent;color:#4fc3f7;border:none;padding:0;font-size:13px;margin-bottom:12px;cursor:pointer;';
     backLink.textContent = '← Back to devices';
     backLink.addEventListener('click', () => this.switchTab('devices'));
@@ -1057,7 +1057,7 @@ export class AccountPage {
   private showBindForm(): void {
     this.content.innerHTML = '';
     const backLink = document.createElement('button');
-    backLink.className = 'acct-btn';
+    backLink.className = 'acct-btn acct-back-link';
     backLink.style.cssText = 'background:transparent;color:#4fc3f7;border:none;padding:0;font-size:13px;margin-bottom:12px;cursor:pointer;';
     backLink.textContent = '← Back to devices';
     backLink.addEventListener('click', () => this.switchTab('devices'));

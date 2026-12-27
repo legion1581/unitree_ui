@@ -14,6 +14,7 @@ export interface AesKeyPromptOptions {
 export function promptAesKey(sn: string, opts: AesKeyPromptOptions = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const overlay = document.createElement('div');
+    overlay.className = 'aes-key-overlay';
     overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:10000;display:flex;align-items:safe center;justify-content:center;overflow-y:auto;';
 
     const panel = document.createElement('div');
@@ -57,7 +58,7 @@ export function promptAesKey(sn: string, opts: AesKeyPromptOptions = {}): Promis
     const cleanup = (): void => { overlay.remove(); };
 
     const cancel = document.createElement('button');
-    cancel.className = 'acct-btn acct-btn-secondary';
+    cancel.className = 'acct-btn acct-btn-secondary aes-key-cancel';
     cancel.style.cssText = 'padding:6px 14px;font-size:12px;';
     cancel.textContent = 'Cancel';
     cancel.addEventListener('click', () => { cleanup(); reject(new Error('AES key entry cancelled')); });
